@@ -4,6 +4,7 @@ const MAX_LIVES = 3;
 const MOBILE_PERF = window.matchMedia(
     '(max-width: 720px), (max-height: 600px), (pointer: coarse)'
 ).matches;
+const MOBILE_RENDER_SCALE = 0.85;
 let sky;
 let highscore = 0;
 let score = 0;
@@ -735,10 +736,12 @@ async function setup () {
 
     const minViewport = Math.min(window.innerWidth, window.innerHeight);
     const targetSize = Math.min(600, Math.max(240, minViewport - 46));
-    const density = MOBILE_PERF ? Math.max(0.5, Math.min(1, targetSize / 600)) : 1;
+    const renderSize = targetSize * MOBILE_RENDER_SCALE;
+    const density = MOBILE_PERF ? Math.max(0.45, Math.min(1, renderSize / 600)) : 1;
 
     const canvas = createCanvas(SCREEN_W, SCREEN_H).parent('game-canvas');
     pixelDensity(density);
+    if (MOBILE_PERF) noSmooth();
     await loadEmojiImages();
     setupPointerControls(canvas.elt);
     setupKonamiTouchControls();
@@ -1616,8 +1619,22 @@ function setGlobalAlpha(value) {
 
 function drawEmoji(key, x, y, size, fallback = null) {
     const img = emojiImages[key];
+    const drawSize = size * EMOJI_SCALE;
+
     if (img) {
-        const drawSize = size * EMOJI_SCALE;
+        const source = img.canvas || img.elt;
+
+        if (source && typeof drawingContext !== 'undefined' && drawingContext) {
+            drawingContext.drawImage(
+                source,
+                x - drawSize/2,
+                y - drawSize/2,
+                drawSize,
+                drawSize
+            );
+            return;
+        }
+
         imageMode(CENTER);
         image(img, x, y, drawSize, drawSize);
         return;

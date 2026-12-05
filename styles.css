@@ -207,6 +207,7 @@ kbd {
 
   .game-canvas canvas {
     width: min(600px, calc(100vmin - 46px)) !important;
+    image-rendering: pixelated;
   }
 
   .tagline {
