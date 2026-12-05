@@ -59,6 +59,8 @@ const ROUNDING = 4;
 const SPAWN_TIME = 5000; // ms
 const SHARK_LAUNCH_FORCE = 10;
 const HOLD_DELTA_CAP = 500;
+const SWIPE_DOWN_THRESHOLD = 32;
+const SWIPE_HORIZONTAL_THRESHOLD = 24;
 
 const debugGraphics = {};
 
@@ -90,6 +92,8 @@ const ALIEN_KNOCKBACK_FORCE = 26;
 
 const MOON_MIN_SCORE = 300;
 const MOON_MAX_SCORE = 500;
+const PLANET_MIN_SCORE = 450;
+const PLANET_FADE_SCORE = 30;
 const PLANET_COUNT = 8;
 const PLANET_PATTERNS = ['bands', 'spots', 'caps', 'plain'];
 const PLANET_PALETTE = [
@@ -658,7 +662,9 @@ function createFrog() {
 function setup () {
     randomSeed(Date.now());
 
-    createCanvas(SCREEN_W, SCREEN_H).parent('game-canvas');
+    const canvas = createCanvas(SCREEN_W, SCREEN_H).parent('game-canvas');
+    setupPointerControls(canvas.elt);
+
     camY = -CAM_TARGET;
     lastPlanetCamY = camY;
 
@@ -685,6 +691,9 @@ function setup () {
 function isKey(event, letter) {
     const eventCode = event && typeof event.code === 'string' ? event.code : '';
     const systemCode = typeof code === 'string' ? code : '';
+    if (eventCode === letter || systemCode === letter) {
+        return true;
+    }
     if (eventCode === `Key${letter.toUpperCase()}` || systemCode === `Key${letter.toUpperCase()}`) {
         return true;
     }
@@ -695,7 +704,10 @@ function isKey(event, letter) {
         systemKey.toLowerCase() === letter.toLowerCase();
 }
 
-const KEY_CODES = { a: 65, d: 68, w: 87 };
+const KEY_CODES = {
+    a: 65, d: 68, w: 87, s: 83,
+    ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40
+};
 
 function isKeyHeld(letter) {
     return keyIsDown(`Key${letter.toUpperCase()}`) ||
@@ -703,34 +715,20 @@ function isKeyHeld(letter) {
         keyIsDown(KEY_CODES[letter]);
 }
 
-function keyPressed(event) {
-    if (dead && isKey(event, 'r')) {
-        window.location.reload();
-        return;
+function startJumpCharge() {
+    if (startedHold === null && !holdCancelled && !isJetpackActive()) {
+        startedHold = millis();
     }
-    if (isKey(event, 's') && startedHold !== null) {
+}
+
+function cancelJumpCharge() {
+    if (startedHold !== null) {
         startedHold = null;
         holdCancelled = true;
     }
-    if (isKey(event, 'w') && startedHold === null && !holdCancelled && !isJetpackActive()) {
-        startedHold = millis();
-    }
-    if (isKey(event, 'a')) {
-        forg.facingLeft = true;
-    }
-    if (isKey(event, 'd')) {
-        forg.facingLeft = false;
-    }
 }
 
-function getHoldDelta() {
-    if (startedHold === null) return 0;
-    return min(millis() - startedHold, HOLD_DELTA_CAP);
-}
-
-function keyReleased(event) {
-    if (!isKey(event, 'w')) return;
-
+function releaseJumpCharge() {
     if (holdCancelled) {
         holdCancelled = false;
         startedHold = null;
@@ -743,6 +741,113 @@ function keyReleased(event) {
         spawnJumpParticles(strength);
         startedHold = null;
     }
+}
+
+function abortJumpCharge() {
+    startedHold = null;
+    holdCancelled = false;
+}
+
+function setupPointerControls(canvas) {
+    let activePointerId = null;
+    let startX = 0;
+    let startY = 0;
+    let cancelled = false;
+
+    canvas.addEventListener('pointerdown', event => {
+        if (!event.isPrimary || activePointerId !== null) return;
+        if (event.pointerType === 'mouse' && event.button !== 0) return;
+
+        if (dead) {
+            window.location.reload();
+            return;
+        }
+
+        activePointerId = event.pointerId;
+        startX = event.clientX;
+        startY = event.clientY;
+        cancelled = false;
+        startJumpCharge();
+
+        if (canvas.setPointerCapture) {
+            try {
+                canvas.setPointerCapture(event.pointerId);
+            } catch (error) {
+                // Synthetic pointer events may not support capture
+            }
+        }
+        event.preventDefault();
+    });
+
+    canvas.addEventListener('pointermove', event => {
+        if (event.pointerId !== activePointerId) return;
+
+        const dx = event.clientX - startX;
+        const dy = event.clientY - startY;
+
+        if (!cancelled && dy > SWIPE_DOWN_THRESHOLD && dy > Math.abs(dx)) {
+            cancelJumpCharge();
+            cancelled = true;
+        }
+
+        if (Math.abs(dx) > SWIPE_HORIZONTAL_THRESHOLD && Math.abs(dx) > Math.abs(dy)) {
+            forg.facingLeft = dx < 0;
+        }
+
+        event.preventDefault();
+    });
+
+    const endPointer = event => {
+        if (event.pointerId !== activePointerId) return;
+        activePointerId = null;
+
+        if (event.type === 'pointercancel') {
+            abortJumpCharge();
+        } else {
+            releaseJumpCharge();
+        }
+        event.preventDefault();
+    };
+
+    canvas.addEventListener('pointerup', endPointer);
+    canvas.addEventListener('pointercancel', endPointer);
+    canvas.addEventListener('contextmenu', event => event.preventDefault());
+}
+
+function keyPressed(event) {
+    if (dead) {
+        if (isKey(event, 'r')) {
+            window.location.reload();
+        }
+        return;
+    }
+
+    const jumpKey = isKey(event, 'w') || isKey(event, 'ArrowUp');
+    const cancelKey = isKey(event, 's') || isKey(event, 'ArrowDown');
+    const leftKey = isKey(event, 'a') || isKey(event, 'ArrowLeft');
+    const rightKey = isKey(event, 'd') || isKey(event, 'ArrowRight');
+
+    if (jumpKey || cancelKey || leftKey || rightKey) {
+        if (event && event.preventDefault) event.preventDefault();
+    }
+
+    if (cancelKey) cancelJumpCharge();
+    if (jumpKey) startJumpCharge();
+    if (leftKey) forg.facingLeft = true;
+    if (rightKey) forg.facingLeft = false;
+}
+
+function getHoldDelta() {
+    if (startedHold === null) return 0;
+    return min(millis() - startedHold, HOLD_DELTA_CAP);
+}
+
+function keyReleased(event) {
+    const jumpKey = isKey(event, 'w') || isKey(event, 'ArrowUp');
+    if (!jumpKey) return;
+
+    if (event && event.preventDefault) event.preventDefault();
+    releaseJumpCharge();
 }
 
 // #endregion
@@ -932,15 +1037,15 @@ function handleEnemyHit(enemy) {
 function applyJetpack() {
     if (!isJetpackActive()) return;
 
-    if (isKeyHeld('a')) {
+    if (isKeyHeld('a') || isKeyHeld('ArrowLeft')) {
         forg.velX -= 0.3;
         forg.facingLeft = true;
     }
-    if (isKeyHeld('d')) {
+    if (isKeyHeld('d') || isKeyHeld('ArrowRight')) {
         forg.velX += 0.3;
         forg.facingLeft = false;
     }
-    if (isKeyHeld('w')) {
+    if (isKeyHeld('w') || isKeyHeld('ArrowUp')) {
         forg.velY += JETPACK_THRUST;
         forg.velY = min(forg.velY, JETPACK_MAX_SPEED);
         spawnJetpackFlames();
@@ -1272,7 +1377,7 @@ function updateSpaceBackdrop() {
     const delta = constrain(camY - lastPlanetCamY, -40, 40);
     lastPlanetCamY = camY;
 
-    if (spaceAmount <= 0.01) return;
+    if (spaceAmount <= 0.01 || score < PLANET_MIN_SCORE) return;
 
     for (let i = 0; i < planets.length; i++) {
         const planet = planets[i];
@@ -1342,8 +1447,13 @@ function setGlobalAlpha(value) {
 function drawSpaceBackdrop() {
     if (spaceAmount <= 0.02) return;
 
+    const planetFade = constrain((score - PLANET_MIN_SCORE)/PLANET_FADE_SCORE, 0, 1);
+    if (planetFade > 0) {
+        setGlobalAlpha(spaceAmount * planetFade);
+        for (const planet of planets) drawPlanet(planet);
+    }
+
     setGlobalAlpha(spaceAmount);
-    for (const planet of planets) drawPlanet(planet);
     drawMoon();
     setGlobalAlpha(1);
 }
@@ -1705,7 +1815,7 @@ function drawDeathScreen() {
 
     textSize(14);
     fill(255);
-    text("Press R to restart", width/2, height/2 + 80);
+    text("Tap or press R to restart", width/2, height/2 + 80);
 }
 
 function drawDebugGraphics() {
