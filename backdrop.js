@@ -18,6 +18,7 @@
   let dpr = 1;
   let blobs = [];
   let lastTime = performance.now();
+  let lastPaint = 0;
 
   function createBlob() {
     const color = palette[Math.floor(Math.random() * palette.length)];
@@ -36,12 +37,12 @@
   }
 
   function createBlobs() {
-    const count = Math.max(6, Math.round((width * height) / 220000));
+    const count = Math.max(4, Math.min(6, Math.round((width * height) / 300000)));
     blobs = Array.from({ length: count }, createBlob);
   }
 
   function resize() {
-    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    dpr = 1;
     width = window.innerWidth;
     height = window.innerHeight;
 
@@ -53,8 +54,14 @@
   }
 
   function draw(now) {
+    requestAnimationFrame(draw);
+
+    if (document.hidden) return;
+    if (now - lastPaint < 33) return;
+
     const dt = Math.min((now - lastTime) / 1000, 0.05);
     lastTime = now;
+    lastPaint = now;
 
     ctx.clearRect(0, 0, width, height);
     ctx.globalCompositeOperation = 'lighter';
@@ -84,8 +91,6 @@
       ctx.arc(blob.x, blob.y, radius, 0, Math.PI * 2);
       ctx.fill();
     }
-
-    requestAnimationFrame(draw);
   }
 
   resize();

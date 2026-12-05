@@ -61,6 +61,14 @@ const SHARK_LAUNCH_FORCE = 10;
 const HOLD_DELTA_CAP = 500;
 const SWIPE_DOWN_THRESHOLD = 32;
 const SWIPE_HORIZONTAL_THRESHOLD = 24;
+const TAP_MAX_MOVE = 14;
+const TAP_MAX_TIME = 300;
+
+const KONAMI_CODE = [
+    'up', 'up', 'down', 'down',
+    'left', 'right', 'left', 'right',
+    'b', 'a', 'start'
+];
 
 const debugGraphics = {};
 
@@ -139,8 +147,13 @@ let jumpVisUntil = 0;
 
 let startedHold = null;
 let holdCancelled = false;
+let pointerHeld = false;
+let pointerSteer = 0;
 let nextBirdTime = 0;
 let lastPlanetCamY = 0;
+
+let godMode = false;
+let konamiProgress = 0;
 // #endregion
 
 // #region World gen
@@ -661,9 +674,11 @@ function createFrog() {
 // #region Setup
 function setup () {
     randomSeed(Date.now());
+    pixelDensity(1);
 
     const canvas = createCanvas(SCREEN_W, SCREEN_H).parent('game-canvas');
     setupPointerControls(canvas.elt);
+    setupKonamiTouchControls();
 
     camY = -CAM_TARGET;
     lastPlanetCamY = camY;
@@ -748,6 +763,38 @@ function abortJumpCharge() {
     holdCancelled = false;
 }
 
+function pushKonamiInput(input) {
+    if (input === KONAMI_CODE[konamiProgress]) {
+        konamiProgress++;
+        if (konamiProgress === KONAMI_CODE.length) {
+            godMode = true;
+            konamiProgress = 0;
+        }
+    } else {
+        konamiProgress = input === KONAMI_CODE[0] ? 1 : 0;
+    }
+}
+
+function recordKonamiKey(event) {
+    if (event && event.repeat) return;
+
+    if (isKey(event, 'ArrowUp')) {
+        pushKonamiInput('up');
+    } else if (isKey(event, 'ArrowDown')) {
+        pushKonamiInput('down');
+    } else if (isKey(event, 'ArrowLeft')) {
+        pushKonamiInput('left');
+    } else if (isKey(event, 'ArrowRight')) {
+        pushKonamiInput('right');
+    } else if (isKey(event, 'b')) {
+        pushKonamiInput('b');
+    } else if (isKey(event, 'a')) {
+        pushKonamiInput('a');
+    } else if (isKey(event, 'Enter')) {
+        pushKonamiInput('start');
+    }
+}
+
 function setupPointerControls(canvas) {
     let activePointerId = null;
     let startX = 0;
@@ -767,6 +814,8 @@ function setupPointerControls(canvas) {
         startX = event.clientX;
         startY = event.clientY;
         cancelled = false;
+        pointerHeld = true;
+        pointerSteer = 0;
         startJumpCharge();
 
         if (canvas.setPointerCapture) {
@@ -792,6 +841,7 @@ function setupPointerControls(canvas) {
 
         if (Math.abs(dx) > SWIPE_HORIZONTAL_THRESHOLD && Math.abs(dx) > Math.abs(dy)) {
             forg.facingLeft = dx < 0;
+            pointerSteer = dx < 0 ? -1 : 1;
         }
 
         event.preventDefault();
@@ -800,6 +850,8 @@ function setupPointerControls(canvas) {
     const endPointer = event => {
         if (event.pointerId !== activePointerId) return;
         activePointerId = null;
+        pointerHeld = false;
+        pointerSteer = 0;
 
         if (event.type === 'pointercancel') {
             abortJumpCharge();
@@ -814,7 +866,60 @@ function setupPointerControls(canvas) {
     canvas.addEventListener('contextmenu', event => event.preventDefault());
 }
 
+function setupKonamiTouchControls() {
+    let activePointerId = null;
+    let startX = 0;
+    let startY = 0;
+    let startTime = 0;
+
+    window.addEventListener('pointerdown', event => {
+        if (event.pointerType === 'mouse' || !event.isPrimary || activePointerId !== null) return;
+
+        activePointerId = event.pointerId;
+        startX = event.clientX;
+        startY = event.clientY;
+        startTime = millis();
+    });
+
+    window.addEventListener('pointerup', event => {
+        if (event.pointerId !== activePointerId) return;
+        activePointerId = null;
+
+        const dx = event.clientX - startX;
+        const dy = event.clientY - startY;
+        const distance = Math.hypot(dx, dy);
+        const duration = millis() - startTime;
+
+        if (distance < TAP_MAX_MOVE && duration < TAP_MAX_TIME) {
+            const relativeY = event.clientY / window.innerHeight;
+
+            if (relativeY < 1/3) {
+                pushKonamiInput('a');
+            } else if (relativeY > 2/3) {
+                pushKonamiInput('b');
+            } else {
+                pushKonamiInput('start');
+            }
+            return;
+        }
+
+        if (Math.abs(dx) >= SWIPE_HORIZONTAL_THRESHOLD && Math.abs(dx) > Math.abs(dy)) {
+            pushKonamiInput(dx < 0 ? 'left' : 'right');
+        } else if (Math.abs(dy) >= SWIPE_DOWN_THRESHOLD) {
+            pushKonamiInput(dy < 0 ? 'up' : 'down');
+        }
+    });
+
+    window.addEventListener('pointercancel', event => {
+        if (event.pointerId === activePointerId) {
+            activePointerId = null;
+        }
+    });
+}
+
 function keyPressed(event) {
+    recordKonamiKey(event);
+
     if (dead) {
         if (isKey(event, 'r')) {
             window.location.reload();
@@ -853,9 +958,9 @@ function keyReleased(event) {
 // #endregion
 
 // #region Power-ups
-const isInvincibleActive = () =>      millis() < invincibleUntil;
+const isInvincibleActive = () =>      godMode || millis() < invincibleUntil;
 const isJumpBoostActive  = () =>      millis() < jumpBoostUntil;
-const isJetpackActive    = () =>      millis() < jetpackUntil;
+const isJetpackActive    = () =>      godMode || millis() < jetpackUntil;
 const isJumpVisActive    = () =>      millis() < jumpVisUntil;
 const secondsLeft        = (until) => max(0, ceil((until - millis()) / 1000));
 
@@ -1037,15 +1142,15 @@ function handleEnemyHit(enemy) {
 function applyJetpack() {
     if (!isJetpackActive()) return;
 
-    if (isKeyHeld('a') || isKeyHeld('ArrowLeft')) {
+    if (isKeyHeld('a') || isKeyHeld('ArrowLeft') || pointerSteer < 0) {
         forg.velX -= 0.3;
         forg.facingLeft = true;
     }
-    if (isKeyHeld('d') || isKeyHeld('ArrowRight')) {
+    if (isKeyHeld('d') || isKeyHeld('ArrowRight') || pointerSteer > 0) {
         forg.velX += 0.3;
         forg.facingLeft = false;
     }
-    if (isKeyHeld('w') || isKeyHeld('ArrowUp')) {
+    if (isKeyHeld('w') || isKeyHeld('ArrowUp') || pointerHeld) {
         forg.velY += JETPACK_THRUST;
         forg.velY = min(forg.velY, JETPACK_MAX_SPEED);
         spawnJetpackFlames();
@@ -1735,14 +1840,17 @@ function drawLives() {
 function drawPowerupTimers() {
     const timers = [];
 
+    if (godMode) {
+        timers.push("GOD");
+    }
     if (isInvincibleActive()) {
-        timers.push("⭐ " + secondsLeft(invincibleUntil) + "s");
+        timers.push(godMode ? "⭐ ∞" : "⭐ " + secondsLeft(invincibleUntil) + "s");
     }
     if (isJumpBoostActive()) {
         timers.push("⬆️ " + secondsLeft(jumpBoostUntil) + "s");
     }
     if (isJetpackActive()) {
-        timers.push("🚀 " + secondsLeft(jetpackUntil) + "s");
+        timers.push(godMode ? "🚀 ∞" : "🚀 " + secondsLeft(jetpackUntil) + "s");
     }
     if (isJumpVisActive()) {
         timers.push("🎯 " + secondsLeft(jumpVisUntil) + "s");
@@ -1882,11 +1990,16 @@ function draw () {
     push();
     translate(0, camY);
 
-    drawMountains();
-    drawGround();
-    drawTrees();
+    const groundY = height + camY;
+    if (groundY < height + 350) drawMountains();
+    if (groundY < height + 180) {
+        drawGround();
+        drawTrees();
+    }
 
     for (let plat of platforms) {
+        const screenY = height - plat.posY + camY;
+        if (screenY < -PLATFORM_HEIGHT || screenY > height + PLATFORM_HEIGHT) continue;
         plat.display();
     }
 

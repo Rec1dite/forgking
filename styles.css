@@ -103,8 +103,8 @@ h1 {
 
 .game-canvas canvas {
   display: block;
-  width: min(600px, calc(100vw - 66px));
-  height: auto;
+  width: min(600px, calc(100vw - 66px)) !important;
+  height: auto !important;
   aspect-ratio: 1 / 1;
   border-radius: 10px;
   touch-action: none;
@@ -194,7 +194,7 @@ kbd {
   text-transform: uppercase;
 }
 
-@media (max-width: 720px) {
+@media (max-width: 720px), (max-height: 600px) {
   .page {
     gap: 18px;
     padding: 24px 14px 28px;
@@ -206,7 +206,7 @@ kbd {
   }
 
   .game-canvas canvas {
-    width: min(600px, calc(100vw - 46px));
+    width: min(600px, calc(100vmin - 46px)) !important;
   }
 
   .tagline {
@@ -214,8 +214,34 @@ kbd {
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
+@media (max-width: 720px), (max-height: 600px), (pointer: coarse) {
   #glow-background {
-    filter: blur(24px) saturate(120%);
+    filter: none;
+    opacity: 0.72;
+  }
+
+  .help-menu {
+    background: rgba(8, 12, 26, 0.86);
+    backdrop-filter: none;
+  }
+}
+
+@media (max-height: 600px) {
+  .page {
+    gap: 10px;
+    padding: 10px 14px 14px;
+  }
+
+  h1 {
+    font-size: clamp(1.6rem, 6vh, 2.2rem);
+  }
+
+  .tagline,
+  .footer-note {
+    display: none;
+  }
+
+  .help-menu summary {
+    padding: 10px 16px;
   }
 }
