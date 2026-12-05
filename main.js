@@ -140,16 +140,16 @@ const POWERUP_INFO = {
 };
 
 const EMOJI_URLS = {
-    life:       'assets/emoji/heart.svg',
-    barrier:    'assets/emoji/shield.svg',
-    invincible: 'assets/emoji/star.svg',
-    jump:       'assets/emoji/up.svg',
-    trajectory: 'assets/emoji/target.svg',
-    jetpack:    'assets/emoji/rocket.svg',
-    sun:        'assets/emoji/sun.svg',
-    cloud:      'assets/emoji/cloud.svg',
-    frog:       'assets/emoji/frog.svg',
-    clock:      'assets/emoji/clock.svg'
+    life:       'assets/emoji/heart.svg?v=3',
+    barrier:    'assets/emoji/shield.svg?v=3',
+    invincible: 'assets/emoji/star.svg?v=3',
+    jump:       'assets/emoji/up.svg?v=3',
+    trajectory: 'assets/emoji/target.svg?v=3',
+    jetpack:    'assets/emoji/rocket.svg?v=3',
+    sun:        'assets/emoji/sun.svg?v=3',
+    cloud:      'assets/emoji/cloud.svg?v=3',
+    frog:       'assets/emoji/frog.svg?v=3',
+    clock:      'assets/emoji/clock.svg?v=3'
 };
 const EMOJI_FALLBACKS = {
     sun: '☀️',
@@ -159,6 +159,47 @@ const EMOJI_FALLBACKS = {
 };
 const EMOJI_SCALE = 1.3;
 const emojiImages = {};
+
+const AUDIO_URLS = {
+    earth: 'assets/audio/earth.mp3',
+    space: 'assets/audio/space.mp3',
+    jump: 'assets/audio/jump.mp3',
+    doubleJump: 'assets/audio/double-jump.mp3',
+    land: 'assets/audio/land.mp3',
+    hurt: 'assets/audio/hurt.mp3',
+    enemyDeath: 'assets/audio/enemy-death.mp3',
+    gameOver: 'assets/audio/game-over.mp3',
+    life: 'assets/audio/life.mp3',
+    barrier: 'assets/audio/barrier.mp3',
+    invincible: 'assets/audio/invincible.mp3',
+    jumpPowerup: 'assets/audio/jump-powerup.mp3',
+    jetpack: 'assets/audio/jetpack.mp3',
+    trajectory: 'assets/audio/trajectory.mp3',
+    jetpackLoop: 'assets/audio/jetpack-loop.wav'
+};
+const POWERUP_SOUNDS = {
+    life: 'life',
+    barrier: 'barrier',
+    invincible: 'invincible',
+    jump: 'jumpPowerup',
+    jetpack: 'jetpack',
+    trajectory: 'trajectory'
+};
+const audioBuffers = {};
+let audioCtx = null;
+let audioReady = false;
+let audioUnlocked = false;
+let musicStarted = false;
+let masterGain = null;
+let musicGain = null;
+let sfxGain = null;
+let earthSource = null;
+let spaceSource = null;
+let earthGain = null;
+let spaceGain = null;
+let jetpackLoopSource = null;
+let jetpackLoopGain = null;
+let jetpackThrusting = false;
 
 const POWERUP_COMPAT_MATRIX = {
     _order:     [ 'jetpack', 'trajectory', 'jump',      'invincible', 'barrier',   'life' ],
@@ -513,6 +554,7 @@ function createFrog() {
         yJumpForce: 4,
         facingLeft: false,
         jumpsUsed: 0,
+        grounded: true,
 
         w: 40, h: 40,
         img: null,
@@ -533,6 +575,9 @@ function createFrog() {
 
         update () {
             const prevY = this.posY;
+            const wasGrounded = this.grounded;
+            let landedThisFrame = false;
+            this.grounded = false;
 
             this.velY += getFrogGravity();
 
@@ -548,6 +593,12 @@ function createFrog() {
                 this.velY = 0;
                 this.velX = 0;
                 this.jumpsUsed = 0;
+                this.grounded = true;
+
+                if (!wasGrounded && !landedThisFrame) {
+                    playSound('land', 0.32);
+                    landedThisFrame = true;
+                }
             }
             // Wall collision
             if (this.posX < this.w/2) {
@@ -576,6 +627,12 @@ function createFrog() {
                     this.velY = 0;
                     this.velX *= 0.1;
                     this.jumpsUsed = 0;
+                    this.grounded = true;
+
+                    if (!wasGrounded && !landedThisFrame) {
+                        playSound('land', 0.32);
+                        landedThisFrame = true;
+                    }
                 }
             }
 
@@ -592,7 +649,13 @@ function createFrog() {
                     this.velY = 0;
                     this.velX *= 0.1;
                     this.jumpsUsed = 0;
+                    this.grounded = true;
                     barrier.used = true;
+
+                    if (!wasGrounded && !landedThisFrame) {
+                        playSound('land', 0.32);
+                        landedThisFrame = true;
+                    }
                 }
 
                 if (barrier.used) {
@@ -731,6 +794,143 @@ async function loadEmojiImages() {
     );
 }
 
+function setupAudioUnlock() {
+    const unlock = () => {
+        unlockAudio();
+
+        if (audioCtx && audioCtx.state === 'running') {
+            window.removeEventListener('pointerdown', unlock);
+            window.removeEventListener('keydown', unlock);
+        }
+    };
+
+    window.addEventListener('pointerdown', unlock, { passive: true });
+    window.addEventListener('keydown', unlock);
+}
+
+function unlockAudio() {
+    if (!audioCtx) return;
+
+    audioUnlocked = true;
+    const resume = audioCtx.state === 'suspended'
+        ? audioCtx.resume()
+        : Promise.resolve();
+
+    resume
+        .then(() => {
+            if (audioReady) startMusic();
+        })
+        .catch(() => {});
+}
+
+async function loadAudio() {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+
+    try {
+        audioCtx = new AudioCtx();
+    } catch (error) {
+        return;
+    }
+
+    masterGain = audioCtx.createGain();
+    masterGain.gain.value = 0.8;
+    masterGain.connect(audioCtx.destination);
+
+    musicGain = audioCtx.createGain();
+    musicGain.gain.value = 0.38;
+    musicGain.connect(masterGain);
+
+    sfxGain = audioCtx.createGain();
+    sfxGain.gain.value = 0.78;
+    sfxGain.connect(masterGain);
+
+    await Promise.all(
+        Object.entries(AUDIO_URLS).map(async ([name, url]) => {
+            try {
+                const response = await fetch(url);
+                const data = await response.arrayBuffer();
+                audioBuffers[name] = await audioCtx.decodeAudioData(data);
+            } catch (error) {
+                audioBuffers[name] = null;
+            }
+        })
+    );
+
+    audioReady = true;
+    if (audioUnlocked) startMusic();
+}
+
+function startMusic() {
+    if (!audioReady || !audioUnlocked || !audioCtx || musicStarted) return;
+    musicStarted = true;
+
+    const startAt = audioCtx.currentTime + 0.05;
+
+    if (audioBuffers.earth) {
+        earthSource = audioCtx.createBufferSource();
+        earthSource.buffer = audioBuffers.earth;
+        earthSource.loop = true;
+        earthGain = audioCtx.createGain();
+        earthGain.gain.value = 1;
+        earthSource.connect(earthGain).connect(musicGain);
+        earthSource.start(startAt);
+    }
+
+    if (audioBuffers.space) {
+        spaceSource = audioCtx.createBufferSource();
+        spaceSource.buffer = audioBuffers.space;
+        spaceSource.loop = true;
+        spaceGain = audioCtx.createGain();
+        spaceGain.gain.value = 0;
+        spaceSource.connect(spaceGain).connect(musicGain);
+        spaceSource.start(startAt);
+    }
+
+    if (audioBuffers.jetpackLoop) {
+        jetpackLoopSource = audioCtx.createBufferSource();
+        jetpackLoopSource.buffer = audioBuffers.jetpackLoop;
+        jetpackLoopSource.loop = true;
+        jetpackLoopGain = audioCtx.createGain();
+        jetpackLoopGain.gain.value = 0;
+        jetpackLoopSource.connect(jetpackLoopGain).connect(sfxGain);
+        jetpackLoopSource.start(startAt);
+    }
+}
+
+function updateAudio() {
+    if (!musicStarted) return;
+
+    const now = audioCtx.currentTime;
+
+    if (earthGain) {
+        earthGain.gain.setTargetAtTime(1 - spaceAmount, now, 0.35);
+    }
+    if (spaceGain) {
+        spaceGain.gain.setTargetAtTime(spaceAmount, now, 0.35);
+    }
+    if (jetpackLoopGain) {
+        jetpackLoopGain.gain.setTargetAtTime(
+            jetpackThrusting ? 0.2 : 0,
+            now,
+            0.06
+        );
+    }
+}
+
+function playSound(name, volume = 0.6, rate = 1) {
+    if (!audioUnlocked || !audioCtx || !audioBuffers[name]) return;
+
+    const source = audioCtx.createBufferSource();
+    source.buffer = audioBuffers[name];
+    source.playbackRate.value = rate;
+
+    const gain = audioCtx.createGain();
+    gain.gain.value = volume;
+    source.connect(gain).connect(sfxGain);
+    source.start();
+}
+
 async function setup () {
     randomSeed(Date.now());
 
@@ -742,9 +942,10 @@ async function setup () {
     const canvas = createCanvas(SCREEN_W, SCREEN_H).parent('game-canvas');
     pixelDensity(density);
     if (MOBILE_PERF) noSmooth();
-    await loadEmojiImages();
+    await Promise.all([loadEmojiImages(), loadAudio()]);
     setupPointerControls(canvas.elt);
     setupKonamiTouchControls();
+    setupAudioUnlock();
 
     camY = -CAM_TARGET;
     lastPlanetCamY = camY;
@@ -819,7 +1020,10 @@ function releaseJumpCharge() {
 
     if (startedHold !== null) {
         const strength = getHoldDelta() / HOLD_DELTA_CAP;
+        const isDoubleJump = forg.jumpsUsed > 0;
+
         if (forg.jump(strength * HOLD_DELTA_CAP * 0.01)) {
+            playSound(isDoubleJump ? 'doubleJump' : 'jump', 0.55);
             spawnJumpParticles(strength);
         }
         startedHold = null;
@@ -1123,6 +1327,11 @@ function removeIncompatiblePowerups(type) {
 
 function collectPowerup(powerup) {
     const now = millis();
+    const soundName = POWERUP_SOUNDS[powerup.type];
+
+    if (soundName) {
+        playSound(soundName, 0.62);
+    }
 
     if (powerup.type === 'life') {
         lives = min(MAX_LIVES, lives + 1);
@@ -1196,18 +1405,23 @@ function handleEnemyHit(enemy) {
     enemy.active = false;
 
     if (isInvincibleActive()) {
+        playSound('enemyDeath', 0.65);
         spawnEnemyDeath(enemy);
     } else {
+        playSound('hurt', 0.7);
         spawnBiteEffect();
         lives--;
         if (lives <= 0) {
             lives = 0;
             dead = true;
+            playSound('gameOver', 0.8);
         }
     }
 }
 
 function applyJetpack() {
+    jetpackThrusting = false;
+
     if (!isJetpackActive()) return;
 
     if (isKeyHeld('a') || isKeyHeld('ArrowLeft') || pointerSteer < 0) {
@@ -1219,6 +1433,7 @@ function applyJetpack() {
         forg.facingLeft = false;
     }
     if (isKeyHeld('w') || isKeyHeld('ArrowUp') || pointerHeld) {
+        jetpackThrusting = true;
         forg.velY += JETPACK_THRUST;
         forg.velY = min(forg.velY, JETPACK_MAX_SPEED);
         spawnJetpackFlames();
@@ -2086,6 +2301,8 @@ function draw () {
     let elapsedTime = millis() - startTime;
 
     if (dead) {
+        jetpackThrusting = false;
+        updateAudio();
         drawDeathScreen();
         return;
     }
@@ -2096,6 +2313,7 @@ function draw () {
 
     calculateScore();
     const inSpace = updateSpace();
+    updateAudio();
 
     updatePowerups();
     particleSystem.update();
