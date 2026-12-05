@@ -53,12 +53,17 @@ function getMaxPlatformGap() {
 let camY = 0;
 const CAM_TARGET = SCREEN_H/6;
 const CAM_EASE = 0.01;
+const CAM_EASE_BONUS_JUMP = 0.008;
+const CAM_EASE_BONUS_JETPACK = 0.012;
+const CAM_SNAP_EASE = 0.03;
+let camSnap = 0;
 
 const ROUNDING = 4;
 
 const SPAWN_TIME = 5000; // ms
 const SHARK_LAUNCH_FORCE = 10;
 const HOLD_DELTA_CAP = 500;
+const MAX_JUMPS = 2;
 const SWIPE_DOWN_THRESHOLD = 32;
 const SWIPE_HORIZONTAL_THRESHOLD = 24;
 const TAP_MAX_MOVE = 14;
@@ -497,14 +502,23 @@ function createFrog() {
         xJumpForce: 1,
         yJumpForce: 4,
         facingLeft: false,
+        jumpsUsed: 0,
 
         w: 40, h: 40,
         img: null,
 
+        canJump() {
+            return this.jumpsUsed < MAX_JUMPS;
+        },
+
         jump(multiplier = 1) {
+            if (!this.canJump()) return false;
+
+            this.jumpsUsed++;
             const boost = isJumpBoostActive() ? Math.SQRT2 : 1;
             this.velY += this.yJumpForce * multiplier * boost;
             this.velX += this.xJumpForce * (this.facingLeft ? -1 : 1) * multiplier;
+            return true;
         },
 
         update () {
@@ -523,6 +537,7 @@ function createFrog() {
                 this.posY = 0;
                 this.velY = 0;
                 this.velX = 0;
+                this.jumpsUsed = 0;
             }
             // Wall collision
             if (this.posX < this.w/2) {
@@ -550,6 +565,7 @@ function createFrog() {
                     this.posY = platSurface;
                     this.velY = 0;
                     this.velX *= 0.1;
+                    this.jumpsUsed = 0;
                 }
             }
 
@@ -565,6 +581,7 @@ function createFrog() {
                     this.posY = surface;
                     this.velY = 0;
                     this.velX *= 0.1;
+                    this.jumpsUsed = 0;
                     barrier.used = true;
                 }
 
@@ -764,7 +781,7 @@ function isKeyHeld(letter) {
 }
 
 function startJumpCharge() {
-    if (startedHold === null && !holdCancelled && !isJetpackActive()) {
+    if (startedHold === null && !holdCancelled && !isJetpackActive() && forg.canJump()) {
         startedHold = millis();
     }
 }
@@ -785,8 +802,9 @@ function releaseJumpCharge() {
 
     if (startedHold !== null) {
         const strength = getHoldDelta() / HOLD_DELTA_CAP;
-        forg.jump(strength * HOLD_DELTA_CAP * 0.01);
-        spawnJumpParticles(strength);
+        if (forg.jump(strength * HOLD_DELTA_CAP * 0.01)) {
+            spawnJumpParticles(strength);
+        }
         startedHold = null;
     }
 }
@@ -1447,7 +1465,7 @@ function drawDashedPath(points) {
 }
 
 function drawJumpTrajectory() {
-    if (!isJumpVisActive()) return;
+    if (!isJumpVisActive() || !forg.canJump()) return;
 
     const strength = startedHold !== null ? getHoldDelta()/HOLD_DELTA_CAP : 1;
     const multiplier = strength * HOLD_DELTA_CAP * 0.01;
@@ -2036,7 +2054,16 @@ function draw () {
 
     // Camera
     const camDelta = camY - forg.posY + CAM_TARGET;
-    camY -= camDelta * CAM_EASE * (camDelta > 0 ? 3 : 1);
+    const catchingUp = camDelta < 0;
+    const snapTarget =
+        (isJumpBoostActive() ? CAM_EASE_BONUS_JUMP : 0) +
+        (isJetpackActive() ? CAM_EASE_BONUS_JETPACK : 0);
+
+    camSnap += (snapTarget - camSnap) * CAM_SNAP_EASE;
+
+    const baseEase = camDelta > 0 ? CAM_EASE * 3 : CAM_EASE;
+    const snapEase = catchingUp ? camSnap * 3 : 0;
+    camY -= camDelta * (baseEase + snapEase);
     updateSpaceBackdrop();
 
     // Platform gaps widen as gravity drops in space
