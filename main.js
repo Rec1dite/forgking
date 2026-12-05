@@ -130,6 +130,26 @@ const POWERUP_INFO = {
     jetpack:    { color: [255, 140,  60], icon: '🚀', duration:  5000, weight: 0.5 },
 };
 
+const EMOJI_URLS = {
+    life:       'assets/emoji/heart.svg',
+    barrier:    'assets/emoji/shield.svg',
+    invincible: 'assets/emoji/star.svg',
+    jump:       'assets/emoji/up.svg',
+    trajectory: 'assets/emoji/target.svg',
+    jetpack:    'assets/emoji/rocket.svg',
+    sun:        'assets/emoji/sun.svg',
+    cloud:      'assets/emoji/cloud.svg',
+    frog:       'assets/emoji/frog.svg',
+    clock:      'assets/emoji/clock.svg'
+};
+const EMOJI_FALLBACKS = {
+    sun: '☀️',
+    cloud: '☁️',
+    frog: '🐸',
+    clock: '🕑'
+};
+const emojiImages = {};
+
 const POWERUP_COMPAT_MATRIX = {
     _order:     [ 'jetpack', 'trajectory', 'jump',      'invincible', 'barrier',   'life' ],
     life:       [ true,      true,         true,        true,         true,         true, ],
@@ -627,6 +647,14 @@ function createFrog() {
             rect(cx, cy, this.w, this.h, ROUNDING);
             if (isInvincibleActive()) colorMode(RGB, 255, 255, 255);
 
+            // Jetpack booster
+            if (isJetpackActive()) {
+                stroke(35, 35, 40);
+                strokeWeight(2);
+                fill(140, 145, 155);
+                rect(cx, height - this.posY + 5, 20, 10, 2);
+            }
+
             // Jump boost front leg
             if (isJumpBoostActive()) {
                 drawLeg(
@@ -657,14 +685,6 @@ function createFrog() {
                 rect(gx - this.w*0.15, cy, this.w*0.2, this.h*0.2, 2);
                 rect(gx + this.w*0.15, cy, this.w*0.2, this.h*0.2, 2);
             }
-
-            // Jetpack booster, drawn in front of frog and flames
-            if (isJetpackActive()) {
-                stroke(35, 35, 40);
-                strokeWeight(2);
-                fill(140, 145, 155);
-                rect(cx, height - this.posY + 5, 20, 10, 2);
-            }
         }
     }
 }
@@ -672,11 +692,24 @@ function createFrog() {
 // #endregion
 
 // #region Setup
-function setup () {
+async function loadEmojiImages() {
+    await Promise.all(
+        Object.entries(EMOJI_URLS).map(async ([name, url]) => {
+            try {
+                emojiImages[name] = await loadImage(url);
+            } catch (error) {
+                emojiImages[name] = null;
+            }
+        })
+    );
+}
+
+async function setup () {
     randomSeed(Date.now());
     pixelDensity(1);
 
     const canvas = createCanvas(SCREEN_W, SCREEN_H).parent('game-canvas');
+    await loadEmojiImages();
     setupPointerControls(canvas.elt);
     setupKonamiTouchControls();
 
@@ -1549,6 +1582,24 @@ function setGlobalAlpha(value) {
     }
 }
 
+function drawEmoji(key, x, y, size, fallback = null) {
+    const img = emojiImages[key];
+    if (img) {
+        imageMode(CENTER);
+        image(img, x, y, size, size);
+        return;
+    }
+
+    const glyph = fallback || EMOJI_FALLBACKS[key];
+    if (!glyph) return;
+
+    textAlign(CENTER, CENTER);
+    textSize(size);
+    fill(255);
+    noStroke();
+    text(glyph, x, y);
+}
+
 function drawSpaceBackdrop() {
     if (spaceAmount <= 0.02) return;
 
@@ -1673,16 +1724,13 @@ function drawClouds() {
     if (spaceAmount >= 0.99) return;
 
     setGlobalAlpha(1 - spaceAmount);
-    textAlign(CENTER, CENTER);
-    fill(255, 235);
 
     const span = height*0.75;
     for (const cloud of clouds) {
         let y = cloud.y + camY*0.05*cloud.layer;
         y = ((y % span) + span) % span + 10;
 
-        textSize(cloud.size);
-        text("☁️", cloud.x, y);
+        drawEmoji('cloud', cloud.x, y, cloud.size);
     }
     setGlobalAlpha(1);
 }
@@ -1712,10 +1760,7 @@ function drawSkyAndWeather() {
 
     if (spaceAmount < 0.995) {
         setGlobalAlpha(1 - spaceAmount);
-        textAlign(CENTER, CENTER);
-        textSize(80);
-        fill(255, 240);
-        text("☀️", 4*width/5, height/5);
+        drawEmoji('sun', 4*width/5, height/5, 80);
         setGlobalAlpha(1);
     }
 
@@ -1805,8 +1850,7 @@ function drawPowerups() {
         noStroke();
         fill(info.color[0], info.color[1], info.color[2], 215);
         circle(x, y, powerup.w);
-        fill(255);
-        text(info.icon, x, y + 1);
+        drawEmoji(powerup.type, x, y + 1, 20, info.icon);
     }
 }
 
@@ -1819,17 +1863,12 @@ function drawRedCross(x, y, radius, weight) {
 }
 
 function drawLives() {
-    textAlign(CENTER, CENTER);
-    textSize(24);
-    noStroke();
-
     const spacing = 36;
     for (let i = 0; i < MAX_LIVES; i++) {
         const x = width/2 + (i - (MAX_LIVES-1)/2)*spacing;
         const y = 23;
 
-        fill(255);
-        text("🐸", x, y);
+        drawEmoji('frog', x, y, 24);
 
         if (i >= lives) {
             drawRedCross(x, y, 10, 3);
@@ -1838,33 +1877,68 @@ function drawLives() {
 }
 
 function drawPowerupTimers() {
-    const timers = [];
+    const entries = [];
 
     if (godMode) {
-        timers.push("GOD");
+        entries.push({ icon: null, text: "GOD" });
     }
     if (isInvincibleActive()) {
-        timers.push(godMode ? "⭐ ∞" : "⭐ " + secondsLeft(invincibleUntil) + "s");
+        entries.push({
+            icon: 'invincible',
+            text: godMode ? "∞" : secondsLeft(invincibleUntil) + "s"
+        });
     }
     if (isJumpBoostActive()) {
-        timers.push("⬆️ " + secondsLeft(jumpBoostUntil) + "s");
+        entries.push({ icon: 'jump', text: secondsLeft(jumpBoostUntil) + "s" });
     }
     if (isJetpackActive()) {
-        timers.push(godMode ? "🚀 ∞" : "🚀 " + secondsLeft(jetpackUntil) + "s");
+        entries.push({
+            icon: 'jetpack',
+            text: godMode ? "∞" : secondsLeft(jetpackUntil) + "s"
+        });
     }
     if (isJumpVisActive()) {
-        timers.push("🎯 " + secondsLeft(jumpVisUntil) + "s");
+        entries.push({ icon: 'trajectory', text: secondsLeft(jumpVisUntil) + "s" });
     }
     if (barriers.length > 0) {
-        timers.push("🛡 " + barriers.length);
+        entries.push({ icon: 'barrier', text: String(barriers.length) });
     }
-    if (timers.length === 0) return;
+    if (entries.length === 0) return;
 
-    textAlign(CENTER, CENTER);
+    const iconSize = 12;
+    const iconGap = 3;
+    const itemGap = 14;
+    const y = 52;
+
     textSize(12);
     fill(255);
     noStroke();
-    text(timers.join("   "), width/2, 52);
+
+    const widths = entries.map(entry => {
+        const iconWidth = entry.icon ? iconSize + iconGap : 0;
+        return iconWidth + textWidth(entry.text);
+    });
+    const totalWidth = widths.reduce((total, width) => total + width, 0) +
+        itemGap * (entries.length - 1);
+
+    let x = width/2 - totalWidth/2;
+
+    for (let i = 0; i < entries.length; i++) {
+        const entry = entries[i];
+
+        if (entry.icon) {
+            drawEmoji(
+                entry.icon,
+                x + iconSize/2, y, iconSize,
+                POWERUP_INFO[entry.icon] ? POWERUP_INFO[entry.icon].icon : null
+            );
+            x += iconSize + iconGap;
+        }
+
+        textAlign(LEFT, CENTER);
+        text(entry.text, x, y);
+        x += textWidth(entry.text) + itemGap;
+    }
 }
 
 function drawHud(elapsedTime) {
@@ -1874,11 +1948,13 @@ function drawHud(elapsedTime) {
     textSize(20);
     text("Score: " + score.toFixed(2), 20, 30);
     textSize(10);
-    text("⭐ Best: " + highscore.toFixed(2), 23, 44);
+    text("Best: " + highscore.toFixed(2), 35, 44);
+    drawEmoji('invincible', 26, 40, 11, POWERUP_INFO.invincible.icon);
 
     textSize(15);
     textAlign(RIGHT);
-    text((elapsedTime*0.001).toFixed(2) + "🕑", width-10, 30);
+    text((elapsedTime*0.001).toFixed(2), width-24, 30);
+    drawEmoji('clock', width-13, 24, 14);
 
     drawLives();
     drawPowerupTimers();
@@ -1914,11 +1990,9 @@ function drawDeathScreen() {
     textAlign(CENTER, CENTER);
     fill(100, 50, 50);
     text("FORG IS KIL", width/2+2, titleY+2);
-    text("🐸", width/2+2, frogY+2);
     fill(255, 50, 50);
     text("FORG IS KIL", width/2, titleY);
-    fill(255);
-    text("🐸", width/2, frogY);
+    drawEmoji('frog', width/2, frogY, 50);
     drawRedCross(width/2, frogY, 18, 4);
 
     textSize(14);
