@@ -1,6 +1,8 @@
 // #region Config & state
 const SCREEN_H = 600, SCREEN_W = 600;
+const FORG_START_POS = 0;
 const MAX_LIVES = 3;
+const MAX_TOTAL_LIVES = 7;
 const MOBILE_PERF = window.matchMedia(
     '(max-width: 720px), (max-height: 600px), (pointer: coarse)'
 ).matches;
@@ -22,6 +24,7 @@ let highestPlatform = 3*PLATFORM_SPACING;
 
 const FROG_GRAVITY = -0.5;
 const SPACE_FROG_GRAVITY = -0.35;
+const HEAVEN_FROG_GRAVITY = -0.33;
 
 // Platform reach limits
 const PLATFORM_REACH_SAFETY = 0.9;
@@ -29,15 +32,19 @@ const PLATFORM_HORIZONTAL_MIN = 105;
 const PLATFORM_HORIZONTAL_MAX = 115;
 
 function getPlatformSpacing() {
-    return lerp(PLATFORM_SPACING, SPACE_PLATFORM_SPACING, spaceAmount);
+    return lerp(
+        PLATFORM_SPACING,
+        SPACE_PLATFORM_SPACING,
+        max(spaceAmount, heavenAmount)
+    );
 }
 
 function getFrogGravity() {
-    return lerp(FROG_GRAVITY, SPACE_FROG_GRAVITY, spaceAmount);
+    const spaceGravity = lerp(FROG_GRAVITY, SPACE_FROG_GRAVITY, spaceAmount);
+    return lerp(spaceGravity, HEAVEN_FROG_GRAVITY, heavenAmount);
 }
 
-function getMaxJumpRise() {
-    const gravity = getFrogGravity();
+function getJumpRiseForGravity(gravity) {
     const jumpVelocity = forg.yJumpForce * HOLD_DELTA_CAP * 0.01;
     let velocity = jumpVelocity;
     let rise = 0;
@@ -50,8 +57,28 @@ function getMaxJumpRise() {
     return rise;
 }
 
+function getMaxJumpRise() {
+    return getJumpRiseForGravity(getFrogGravity());
+}
+
 function getMaxPlatformGap() {
-    return getMaxJumpRise() * PLATFORM_REACH_SAFETY;
+    const normalGap = getMaxJumpRise() * PLATFORM_REACH_SAFETY;
+    if (score <= HEAVEN_SCORE) return normalGap;
+
+    // Keep heaven platform spacing identical to space. The triple jump
+    // and faster charge keep the longer gaps comfortable to clear.
+    const spaceGap = getJumpRiseForGravity(SPACE_FROG_GRAVITY) *
+        PLATFORM_REACH_SAFETY;
+
+    return max(normalGap, spaceGap);
+}
+
+function getMaxJumps() {
+    return score > HEAVEN_SCORE ? 3 : MAX_JUMPS;
+}
+
+function getHoldCap() {
+    return score > HEAVEN_SCORE ? HOLD_DELTA_CAP * 0.5 : HOLD_DELTA_CAP;
 }
 
 let camY = 0;
@@ -82,6 +109,10 @@ const KONAMI_CODE = [
 const debugGraphics = {};
 
 const clouds = [];
+const heavenClouds = [];
+const heavenGates = [];
+const heavenRainbows = [];
+const frogAngels = [];
 const birds = [];
 const stars = [];
 const planets = [];
@@ -98,6 +129,17 @@ const particleSystem = createParticleSystem();
 
 const shark = createShark();
 const alien = createAlien();
+const DEVIL_SHARK_COUNT = 2;
+// A jump itself lasts roughly 2 seconds, so these longer cooldowns bring the
+// overall jump frequency down to about 2/3 of the previous rate.
+const DEVIL_SHARK_RESPAWN_MIN = 2500;
+const DEVIL_SHARK_RESPAWN_MAX = 4750;
+const DEVIL_SHARK_FIRST_DELAY = 675;
+const DEVIL_SHARK_FIRST_STAGGER = 330;
+const devilSharks = Array.from(
+    { length: DEVIL_SHARK_COUNT },
+    () => createShark(true)
+);
 
 const SPACE_HEIGHT = 200; // score where space starts
 const SPACE_FADE = 0.012;
@@ -106,6 +148,22 @@ let wasInSpace = false;
 let nextAlienTime = 0;
 const ALIEN_SPAWN_TIME = 6000;
 const ALIEN_KNOCKBACK_FORCE = 26;
+
+const HEAVEN_SCORE = 1000;
+const HEAVEN_FADE = 0.01;
+let heavenAmount = 0;
+let wasInHeaven = false;
+let nextAngelTime = 0;
+const MAX_FROG_ANGELS = MOBILE_PERF ? 3 : 5;
+const ANGEL_SPAWN_TIME_MIN = 1800;
+const ANGEL_SPAWN_TIME_MAX = 3600;
+
+const HEAVEN_GATE_COUNT = 2;
+const HEAVEN_GATE_WRAP = SCREEN_H + 360;
+const RAINBOW_GATE_CHANCE = 2 / 3;
+const RAINBOW_LIFE_MIN = 8000;
+const RAINBOW_LIFE_MAX = 14000;
+const RAINBOW_EDGE_PAD = 30;
 
 const MOON_MIN_SCORE = 300;
 const MOON_MAX_SCORE = 500;
@@ -163,6 +221,7 @@ const emojiImages = {};
 const AUDIO_URLS = {
     earth: 'assets/audio/earth.mp3',
     space: 'assets/audio/space.mp3',
+    heaven: 'assets/audio/heaven.mp3',
     jump: 'assets/audio/jump.mp3',
     doubleJump: 'assets/audio/double-jump.mp3',
     land: 'assets/audio/land.mp3',
@@ -195,8 +254,10 @@ let musicGain = null;
 let sfxGain = null;
 let earthSource = null;
 let spaceSource = null;
+let heavenSource = null;
 let earthGain = null;
 let spaceGain = null;
+let heavenGain = null;
 let jetpackLoopSource = null;
 let jetpackLoopGain = null;
 let jetpackThrusting = false;
@@ -237,6 +298,72 @@ function createCloud() {
         layer: random(0.2, 1),
         phase: random(TWO_PI)
     };
+}
+
+function createHeavenCloud() {
+    return {
+        x: random(-width*0.2, width*1.2),
+        y: random(-height*0.15, height*1.1),
+        size: random(150, 285),
+        speed: random(0.04, 0.18),
+        layer: random(0.25, 1),
+        alpha: random(0.24, 0.52),
+        phase: random(TWO_PI)
+    };
+}
+
+function createHeavenClouds() {
+    const count = MOBILE_PERF ? 4 : 7;
+    for (let i = 0; i < count; i++) {
+        heavenClouds.push(createHeavenCloud());
+    }
+}
+
+function createHeavenGate(index, count) {
+    return {
+        x: width * ((index + 0.5) / count) + random(-35, 35),
+        baseY: random(0, height*1.5),
+        scale: random(0.75, 1.25),
+        parallax: random(0.03, 0.08),
+        phase: random(TWO_PI),
+        lastWrap: null
+    };
+}
+
+function createHeavenGates() {
+    for (let i = 0; i < HEAVEN_GATE_COUNT; i++) {
+        heavenGates.push(createHeavenGate(i, HEAVEN_GATE_COUNT));
+    }
+}
+
+function spawnHeavenRainbow() {
+    heavenRainbows.push({
+        cx: width/2 + random(-30, 30),
+        startApexY: random(height*0.18, height*0.38),
+        radius: random(width*0.78, width*1.08),
+        drift: random(-0.04, 0.04),
+        parallax: random(0.02, 0.04),
+        spawnCamY: camY,
+        born: millis(),
+        life: random(RAINBOW_LIFE_MIN, RAINBOW_LIFE_MAX)
+    });
+}
+
+function spawnFrogAngel() {
+    const dir = random() < 0.5 ? 1 : -1;
+
+    frogAngels.push({
+        x: dir > 0 ? -60 : width + 60,
+        baseY: random(80, 360),
+        y: 0,
+        phase: random(TWO_PI),
+        amplitude: random(18, 48),
+        speed: random(0.9, 1.7),
+        size: random(32, 56),
+        dir,
+        flap: random(TWO_PI),
+        age: 0
+    });
 }
 
 function createStars() {
@@ -346,14 +473,34 @@ function createPlatform(y, anchorX = null) {
         display() {
             rectMode(CENTER);
             noStroke();
-            fill(
-                // tint lightens as we enter space
-                lerp(50, 205, spaceAmount),
-                lerp(100, 230, spaceAmount),
-                lerp(50, 255, spaceAmount),
-                50
-            );
+
+            const r = lerp(lerp(50, 205, spaceAmount), 247, heavenAmount);
+            const g = lerp(lerp(100, 230, spaceAmount), 249, heavenAmount);
+            const b = lerp(lerp(50, 255, spaceAmount), 255, heavenAmount);
+            const alpha = lerp(50, 125, heavenAmount);
+
+            fill(r, g, b, alpha);
             rect(this.posX, height - this.posY, this.w, PLATFORM_HEIGHT, ROUNDING);
+
+            if (heavenAmount > 0.01) {
+                stroke(255, 226, 145, 190 * heavenAmount);
+                strokeWeight(2);
+                noFill();
+                rect(
+                    this.posX,
+                    height - this.posY,
+                    this.w,
+                    PLATFORM_HEIGHT,
+                    ROUNDING
+                );
+                line(
+                    this.posX - this.w/2 + 8,
+                    height - this.posY - PLATFORM_HEIGHT/2 + 3,
+                    this.posX + this.w/2 - 8,
+                    height - this.posY - PLATFORM_HEIGHT/2 + 3
+                );
+                noStroke();
+            }
         }
     };
 }
@@ -361,20 +508,28 @@ function createPlatform(y, anchorX = null) {
 // #endregion
 
 // #region Entities
-function createShark() {
+function createShark(devil = false) {
     return {
         posX: 0, posY: 0,
         velX: 0, velY: 0,
         drag: 0.99,
-        grav: -0.2,
+        grav: devil ? -0.22 : -0.2,
         facingLeft: false,
+        devil,
+        age: 0,
+        nextRespawn: 0,
 
-        w: 40, h: 40,
+        w: devil ? 48 : 40,
+        h: devil ? 44 : 40,
         img: null,
         active: false,
 
         update () {
             if (!this.active) return;
+
+            if (this.devil) {
+                this.age++;
+            }
 
             this.velY += this.grav;
 
@@ -383,6 +538,20 @@ function createShark() {
 
             this.posX += this.velX;
             this.posY += this.velY;
+
+            if (
+                this.devil &&
+                this.age > 20 &&
+                this.velY < 0 &&
+                this.posY < camY - this.h*2
+            ) {
+                this.active = false;
+                this.nextRespawn = millis() + random(
+                    DEVIL_SHARK_RESPAWN_MIN,
+                    DEVIL_SHARK_RESPAWN_MAX
+                );
+                return;
+            }
 
             const halfW = (this.w*1.4 + forg.w)/2;
             const halfH = (this.h + forg.h)/2;
@@ -397,45 +566,95 @@ function createShark() {
         display() {
             if (!this.active) return;
 
-            rectMode(CENTER);
-            stroke(0, 50, 0);
-            strokeWeight(2);
-            fill(50, 110, 200);
-            rect(this.posX, height - this.posY - this.h/2, this.w*1.4, this.h, ROUNDING);
+            const cx = this.posX;
+            const bodyCenterY = height - this.posY - this.h/2;
+            const bodyTopY = height - this.posY - this.h;
             const dir = this.facingLeft ? -1 : 1;
 
+            if (this.devil) {
+                const pulse = 0.5 + 0.5*sin(millis()*0.012 + this.posX);
+                noStroke();
+                fill(255, 65, 85, 28 + pulse*22);
+                ellipse(cx, bodyCenterY, this.w*2.2, this.h*2.1);
+                fill(255, 190, 110, 20 + pulse*18);
+                ellipse(cx, bodyCenterY + this.h*0.25, this.w*1.7, this.h*0.7);
+            }
+
+            rectMode(CENTER);
+            stroke(this.devil ? 92 : 0, this.devil ? 8 : 50, this.devil ? 24 : 0);
+            strokeWeight(2);
+            fill(this.devil ? 212 : 50, this.devil ? 38 : 110, this.devil ? 56 : 200);
+            rect(cx, bodyCenterY, this.w*1.4, this.h, ROUNDING);
+
             triangle(
-                this.posX,
-                height - this.posY - this.h,
-                this.posX - dir*this.w/3,
-                height - this.posY - this.h,
-                this.posX - dir*1.2*this.w/3,
+                cx,
+                bodyTopY,
+                cx - dir*this.w/3,
+                bodyTopY,
+                cx - dir*1.2*this.w/3,
                 height - this.posY - 1.4*this.h,
             );
 
-            fill(255, 150, 150);
+            if (this.devil) {
+                // Little horns, because regular sharks clearly weren't enough.
+                fill(255, 226, 166);
+                noStroke();
+                const hornSpread = this.w*0.33;
+                const hornTip = this.h*0.58;
+                triangle(
+                    cx - hornSpread, bodyTopY + 2,
+                    cx - hornSpread*0.45, bodyTopY + 2,
+                    cx - hornSpread*0.78, bodyTopY - hornTip
+                );
+                triangle(
+                    cx + hornSpread*0.45, bodyTopY + 2,
+                    cx + hornSpread, bodyTopY + 2,
+                    cx + hornSpread*0.78, bodyTopY - hornTip
+                );
+            }
+
+            fill(this.devil ? 255 : 255, this.devil ? 224 : 150, this.devil ? 108 : 150);
             const eyeW = this.w/5;
             const eyeH = 3*this.h/5;
             const eyeSpacing = 3*this.w/10;
             triangle(
-                this.posX,
+                cx,
                 height - this.posY - eyeH,
-                this.posX + dir*eyeW,
+                cx + dir*eyeW,
                 height - this.posY + eyeW - eyeH,
-                this.posX,
+                cx,
                 height - this.posY + eyeW - eyeH,
             );
             triangle(
-                this.posX + dir*(eyeW + eyeSpacing),
+                cx + dir*(eyeW + eyeSpacing),
                 height - this.posY - eyeH,
-                this.posX + dir*eyeSpacing,
+                cx + dir*eyeSpacing,
                 height - this.posY + eyeW - eyeH,
-                this.posX + dir*(eyeW + eyeSpacing),
+                cx + dir*(eyeW + eyeSpacing),
                 height - this.posY + eyeW - eyeH,
             );
+
+            if (this.devil) {
+                fill(65, 0, 10);
+                const pupilY = height - this.posY - eyeH + eyeW*0.45;
+                circle(cx + dir*eyeW*0.52, pupilY, 3);
+                circle(cx + dir*(eyeSpacing + eyeW*0.52), pupilY, 3);
+            }
         },
 
         spawn(){
+            if (this.devil) {
+                this.active = true;
+                this.age = 0;
+                this.posX = random(55, width-55);
+                this.posY = camY - random(55, 125);
+                this.velX = random(-2.4, 2.4);
+                this.velY = random(11.5, 15.5);
+                this.facingLeft = this.velX < 0;
+                this.nextRespawn = 0;
+                return;
+            }
+
             const spawnLeft = random(0, 1) < 0.5;
 
             this.active = true;
@@ -560,7 +779,7 @@ function createFrog() {
         img: null,
 
         canJump() {
-            return this.jumpsUsed < MAX_JUMPS;
+            return this.jumpsUsed < getMaxJumps();
         },
 
         jump(multiplier = 1) {
@@ -775,6 +994,15 @@ function createFrog() {
                 rect(gx - this.w*0.15, cy, this.w*0.2, this.h*0.2, 2);
                 rect(gx + this.w*0.15, cy, this.w*0.2, this.h*0.2, 2);
             }
+
+            if (score > HEAVEN_SCORE && heavenAmount > 0.01) {
+                drawCrown(
+                    cx,
+                    cy - this.h/2 - 12,
+                    1,
+                    255 * heavenAmount
+                );
+            }
         }
     }
 }
@@ -887,6 +1115,16 @@ function startMusic() {
         spaceSource.start(startAt);
     }
 
+    if (audioBuffers.heaven) {
+        heavenSource = audioCtx.createBufferSource();
+        heavenSource.buffer = audioBuffers.heaven;
+        heavenSource.loop = true;
+        heavenGain = audioCtx.createGain();
+        heavenGain.gain.value = 0;
+        heavenSource.connect(heavenGain).connect(musicGain);
+        heavenSource.start(startAt);
+    }
+
     if (audioBuffers.jetpackLoop) {
         jetpackLoopSource = audioCtx.createBufferSource();
         jetpackLoopSource.buffer = audioBuffers.jetpackLoop;
@@ -904,10 +1142,21 @@ function updateAudio() {
     const now = audioCtx.currentTime;
 
     if (earthGain) {
-        earthGain.gain.setTargetAtTime(1 - spaceAmount, now, 0.35);
+        earthGain.gain.setTargetAtTime(
+            (1 - spaceAmount) * (1 - heavenAmount),
+            now,
+            0.35
+        );
     }
     if (spaceGain) {
-        spaceGain.gain.setTargetAtTime(spaceAmount, now, 0.35);
+        spaceGain.gain.setTargetAtTime(
+            spaceAmount * (1 - heavenAmount),
+            now,
+            0.35
+        );
+    }
+    if (heavenGain) {
+        heavenGain.gain.setTargetAtTime(heavenAmount, now, 0.35);
     }
     if (jetpackLoopGain) {
         jetpackLoopGain.gain.setTargetAtTime(
@@ -956,7 +1205,7 @@ async function setup () {
     platforms.push(firstPlatform, secondPlatform, thirdPlatform);
 
     forg.posX = width / 2; // ground level
-    forg.posY = 0;
+    forg.posY = FORG_START_POS;
 
     const cloudCount = MOBILE_PERF ? 4 : 6;
     for (let c = 0; c < cloudCount; c++) {
@@ -966,6 +1215,8 @@ async function setup () {
     createStars();
     createPlanets();
     createScenery();
+    createHeavenClouds();
+    createHeavenGates();
 }
 
 // #endregion
@@ -1019,7 +1270,7 @@ function releaseJumpCharge() {
     }
 
     if (startedHold !== null) {
-        const strength = getHoldDelta() / HOLD_DELTA_CAP;
+        const strength = getHoldDelta() / getHoldCap();
         const isDoubleJump = forg.jumpsUsed > 0;
 
         if (forg.jump(strength * HOLD_DELTA_CAP * 0.01)) {
@@ -1216,7 +1467,7 @@ function keyPressed(event) {
 
 function getHoldDelta() {
     if (startedHold === null) return 0;
-    return min(millis() - startedHold, HOLD_DELTA_CAP);
+    return min(millis() - startedHold, getHoldCap());
 }
 
 function keyReleased(event) {
@@ -1236,14 +1487,23 @@ const isJetpackActive    = () =>      godMode || millis() < jetpackUntil;
 const isJumpVisActive    = () =>      millis() < jumpVisUntil;
 const secondsLeft        = (until) => max(0, ceil((until - millis()) / 1000));
 
+function getPowerupWeight(type, info) {
+    if (typeof info.weight !== 'number' || info.weight <= 0) return 0;
+    if (type === 'invincible' && score > HEAVEN_SCORE) {
+        return info.weight * 2;
+    }
+    return info.weight;
+}
+
 function pickPowerupType() {
     const entries = Object.entries(POWERUP_INFO)
-        .filter(([, info]) => typeof info.weight === 'number' && info.weight > 0);
-    const totalWeight = entries.reduce((total, [, info]) => total + info.weight, 0);
+        .map(([type, info]) => [type, getPowerupWeight(type, info)])
+        .filter(([, weight]) => weight > 0);
+    const totalWeight = entries.reduce((total, [, weight]) => total + weight, 0);
 
     let roll = random(totalWeight);
-    for (const [type, info] of entries) {
-        roll -= info.weight;
+    for (const [type, weight] of entries) {
+        roll -= weight;
         if (roll <= 0) return type;
     }
 
@@ -1334,8 +1594,10 @@ function collectPowerup(powerup) {
     }
 
     if (powerup.type === 'life') {
-        lives = min(MAX_LIVES, lives + 1);
-        spawnLifePickup();
+        if (lives < MAX_LIVES) {
+            lives++;
+            spawnLifePickup();
+        }
         return;
     }
 
@@ -1404,9 +1666,22 @@ function applyAlienKnockback(alien) {
 function handleEnemyHit(enemy) {
     enemy.active = false;
 
+    if (enemy.devil) {
+        enemy.nextRespawn = millis() + random(
+            DEVIL_SHARK_RESPAWN_MIN,
+            DEVIL_SHARK_RESPAWN_MAX
+        );
+    }
+
     if (isInvincibleActive()) {
         playSound('enemyDeath', 0.65);
         spawnEnemyDeath(enemy);
+
+        if (enemy.devil && lives < MAX_TOTAL_LIVES) {
+            lives++;
+            spawnLifePickup();
+            playSound('life', 0.5);
+        }
     } else {
         playSound('hurt', 0.7);
         spawnBiteEffect();
@@ -1699,7 +1974,7 @@ function drawDashedPath(points) {
 function drawJumpTrajectory() {
     if (!isJumpVisActive() || !forg.canJump()) return;
 
-    const strength = startedHold !== null ? getHoldDelta()/HOLD_DELTA_CAP : 1;
+    const strength = startedHold !== null ? getHoldDelta()/getHoldCap() : 1;
     const multiplier = strength * HOLD_DELTA_CAP * 0.01;
     const points = predictJumpTrajectory(multiplier);
     if (points.length < 2) return;
@@ -1807,7 +2082,132 @@ function updateSpace() {
     return inSpace;
 }
 
-function updateEnemies(inSpace) {
+function updateHeaven() {
+    const inHeaven = score > HEAVEN_SCORE;
+    const target = inHeaven ? 1 : 0;
+    heavenAmount += (target - heavenAmount) * HEAVEN_FADE;
+
+    if (inHeaven && !wasInHeaven) {
+        shark.active = false;
+        alien.active = false;
+        nextAngelTime = millis() + 650;
+
+        for (let i = 0; i < devilSharks.length; i++) {
+            const devilShark = devilSharks[i];
+            devilShark.active = false;
+            devilShark.nextRespawn = millis() +
+                DEVIL_SHARK_FIRST_DELAY + i*DEVIL_SHARK_FIRST_STAGGER;
+        }
+    }
+
+    if (!inHeaven && wasInHeaven) {
+        for (const devilShark of devilSharks) {
+            devilShark.active = false;
+        }
+        nextAngelTime = millis() + 2600;
+    }
+
+    wasInHeaven = inHeaven;
+    return inHeaven;
+}
+
+function updateHeavenGates(inHeaven) {
+    if (!inHeaven) {
+        for (const gate of heavenGates) {
+            gate.lastWrap = null;
+        }
+        return;
+    }
+
+    for (const gate of heavenGates) {
+        const rawY = gate.baseY - camY * gate.parallax;
+        const wrapIndex = Math.floor(rawY / HEAVEN_GATE_WRAP);
+
+        if (gate.lastWrap === null) {
+            gate.lastWrap = wrapIndex;
+            continue;
+        }
+
+        if (wrapIndex !== gate.lastWrap) {
+            gate.lastWrap = wrapIndex;
+            if (random() < RAINBOW_GATE_CHANCE) {
+                spawnHeavenRainbow();
+            }
+        }
+    }
+}
+
+function updateDevilSharks(inHeaven) {
+    if (!inHeaven) {
+        for (const devilShark of devilSharks) {
+            devilShark.active = false;
+        }
+        return;
+    }
+
+    for (const devilShark of devilSharks) {
+        if (!devilShark.active) {
+            if (millis() > devilShark.nextRespawn) {
+                devilShark.spawn();
+            }
+        } else {
+            devilShark.update();
+        }
+    }
+}
+
+function updateHeavenBackdrop(inHeaven) {
+    for (const cloud of heavenClouds) {
+        cloud.x += cloud.speed * (0.3 + cloud.layer);
+        if (cloud.x > width + cloud.size) {
+            cloud.x = -cloud.size;
+            cloud.y = random(-height*0.15, height*1.1);
+        }
+    }
+
+    for (let i = heavenRainbows.length-1; i >= 0; i--) {
+        const rainbow = heavenRainbows[i];
+        rainbow.cx += rainbow.drift;
+
+        if (millis() - rainbow.born > rainbow.life) {
+            heavenRainbows.splice(i, 1);
+        }
+    }
+
+    if (
+        inHeaven &&
+        heavenAmount > 0.12 &&
+        millis() > nextAngelTime &&
+        frogAngels.length < MAX_FROG_ANGELS
+    ) {
+        spawnFrogAngel();
+        nextAngelTime = millis() + random(
+            ANGEL_SPAWN_TIME_MIN,
+            ANGEL_SPAWN_TIME_MAX
+        );
+    }
+
+    for (let i = frogAngels.length-1; i >= 0; i--) {
+        const angel = frogAngels[i];
+        angel.age++;
+        angel.phase += 0.018;
+        angel.flap += 0.13;
+        angel.x += angel.dir * angel.speed;
+        angel.y = angel.baseY + sin(angel.phase) * angel.amplitude;
+
+        if (angel.x < -100 || angel.x > width + 100) {
+            frogAngels.splice(i, 1);
+        }
+    }
+}
+
+function updateEnemies(inSpace, inHeaven) {
+    if (inHeaven) {
+        shark.active = false;
+        alien.active = false;
+        return;
+    }
+
     if (inSpace) {
         if (!alien.active && millis() > nextAlienTime) {
             alien.spawn();
@@ -1867,13 +2267,14 @@ function drawEmoji(key, x, y, size, fallback = null) {
 function drawSpaceBackdrop() {
     if (spaceAmount <= 0.02) return;
 
+    const heavenFade = 1 - heavenAmount;
     const planetFade = constrain((score - PLANET_MIN_SCORE)/PLANET_FADE_SCORE, 0, 1);
     if (planetFade > 0) {
-        setGlobalAlpha(spaceAmount * planetFade);
+        setGlobalAlpha(spaceAmount * planetFade * heavenFade);
         for (const planet of planets) drawPlanet(planet);
     }
 
-    setGlobalAlpha(spaceAmount);
+    setGlobalAlpha(spaceAmount * heavenFade);
     drawMoon();
     setGlobalAlpha(1);
 }
@@ -1984,22 +2385,275 @@ function drawMoon() {
     circle(x - radius*0.05, y + radius*0.42, radius*0.22);
 }
 
+function getRainbowArcAngles(cx, cy, radius, leftX, rightX) {
+    const dxLeft = cx - leftX;
+    const dxRight = rightX - cx;
+
+    if (radius <= dxLeft || radius <= dxRight) return null;
+
+    let startAngle = Math.atan2(
+        -Math.sqrt(radius*radius - dxLeft*dxLeft),
+        -dxLeft
+    );
+    let endAngle = Math.atan2(
+        -Math.sqrt(radius*radius - dxRight*dxRight),
+        dxRight
+    );
+
+    if (startAngle < 0) startAngle += TWO_PI;
+    if (endAngle < 0) endAngle += TWO_PI;
+
+    return { startAngle, endAngle };
+}
+
+function drawHeavenRainbow(rainbow) {
+    const colors = [
+        [255, 118, 135],
+        [255, 166, 92],
+        [255, 220, 96],
+        [148, 224, 126],
+        [104, 194, 255],
+        [128, 148, 255],
+        [193, 124, 255]
+    ];
+    const bandWidth = max(7, rainbow.radius * 0.027);
+    const leftX = -RAINBOW_EDGE_PAD;
+    const rightX = width + RAINBOW_EDGE_PAD;
+    const apexY = rainbow.startApexY -
+        (camY - rainbow.spawnCamY) * rainbow.parallax;
+    const cy = apexY + rainbow.radius;
+
+    push();
+    noFill();
+
+    const glowRadius = rainbow.radius + bandWidth * 0.8;
+    const glowArc = getRainbowArcAngles(
+        rainbow.cx, cy, glowRadius, leftX, rightX
+    );
+    if (glowArc) {
+        stroke(255, 255, 255, 55);
+        strokeWeight(bandWidth * 1.8);
+        arc(
+            rainbow.cx, cy,
+            glowRadius*2, glowRadius*2,
+            glowArc.startAngle, glowArc.endAngle
+        );
+    }
+
+    for (let i = 0; i < colors.length; i++) {
+        const bandRadius = rainbow.radius - i * bandWidth;
+        const arcAngles = getRainbowArcAngles(
+            rainbow.cx, cy, bandRadius, leftX, rightX
+        );
+        if (!arcAngles) continue;
+
+        stroke(colors[i][0], colors[i][1], colors[i][2], 185);
+        strokeWeight(bandWidth);
+        arc(
+            rainbow.cx, cy,
+            bandRadius*2, bandRadius*2,
+            arcAngles.startAngle, arcAngles.endAngle
+        );
+    }
+
+    pop();
+}
+
+function drawHeavenRainbows() {
+    if (heavenAmount <= 0.01 || heavenRainbows.length === 0) return;
+
+    for (const rainbow of heavenRainbows) {
+        const age = millis() - rainbow.born;
+        const fadeIn = constrain(age/1400, 0, 1);
+        const fadeOut = constrain((rainbow.life - age)/1800, 0, 1);
+        const alpha = heavenAmount * fadeIn * fadeOut * 0.72;
+
+        if (alpha <= 0) continue;
+
+        setGlobalAlpha(alpha);
+        drawHeavenRainbow(rainbow);
+    }
+
+    setGlobalAlpha(1);
+}
+
+function drawHeavenGate(x, y, scaleFactor, phase) {
+    push();
+    translate(x, y);
+    scale(scaleFactor);
+
+    noStroke();
+    fill(255, 240, 178, 24);
+    ellipse(0, -58, 250, 260);
+
+    fill(247, 250, 255, 210);
+    rectMode(CENTER);
+    rect(-66, -38, 22, 184, 8);
+    rect(66, -38, 22, 184, 8);
+    rect(-66, -132, 42, 13, 4);
+    rect(66, -132, 42, 13, 4);
+    rect(-66, 57, 38, 11, 4);
+    rect(66, 57, 38, 11, 4);
+
+    noFill();
+    stroke(248, 251, 255, 230);
+    strokeWeight(18);
+    arc(0, -132, 132, 132, PI, TWO_PI);
+    stroke(255, 222, 142, 195);
+    strokeWeight(3);
+    arc(0, -132, 108, 108, PI, TWO_PI);
+
+    noStroke();
+    fill(255, 244, 196, 18);
+    rect(0, -31, 94, 170, 40);
+    fill(255, 255, 255, 140);
+    rect(-44, 66, 100, 8, 3);
+
+    fill(255, 250, 210, 160 + 60*sin(millis()*0.004 + phase));
+    circle(-84, -103, 4);
+    circle(82, -48, 3);
+    circle(-76, 22, 2.5);
+    circle(88, -108, 2.5);
+
+    // Seat the gate on a cloud so it doesn't look like it is floating.
+    setGlobalAlpha(0.7 * heavenAmount);
+    drawEmoji('cloud', 0, 78, 235);
+    setGlobalAlpha(0.48 * heavenAmount);
+
+    pop();
+}
+
+function drawHeavenGates() {
+    if (heavenAmount <= 0.01) return;
+
+    const alpha = 0.48 * heavenAmount;
+
+    for (const gate of heavenGates) {
+        let y = gate.baseY - camY * gate.parallax;
+        y = ((y % HEAVEN_GATE_WRAP) + HEAVEN_GATE_WRAP) %
+            HEAVEN_GATE_WRAP - 230;
+        setGlobalAlpha(alpha);
+        drawHeavenGate(gate.x, y, gate.scale, gate.phase);
+    }
+
+    setGlobalAlpha(1);
+}
+
+function drawHeavenClouds() {
+    if (heavenAmount <= 0.01) return;
+
+    const span = height + 260;
+    for (const cloud of heavenClouds) {
+        const bob = sin(millis()*0.0005 + cloud.phase) * 7;
+        let y = cloud.y + camY*0.035*cloud.layer + bob;
+        y = ((y % span) + span) % span - 130;
+
+        setGlobalAlpha(heavenAmount * cloud.alpha);
+        drawEmoji('cloud', cloud.x, y, cloud.size);
+    }
+    setGlobalAlpha(1);
+}
+
+function drawFrogAngels() {
+    if (heavenAmount <= 0.01) return;
+
+    for (const angel of frogAngels) {
+        const flap = sin(angel.flap);
+        const tilt = sin(angel.phase) * 0.055;
+        const fade = heavenAmount * constrain(angel.age/24, 0, 1);
+
+        setGlobalAlpha(fade);
+        push();
+        translate(angel.x, angel.y);
+        rotate(tilt);
+
+        noStroke();
+        fill(255, 255, 255, 72);
+        ellipse(0, 0, angel.size*1.55, angel.size*1.55);
+
+        fill(255, 255, 255, 205);
+        push();
+        translate(-angel.size*0.3, 0);
+        rotate(-0.45 - flap*0.22);
+        ellipse(angel.size*0.3, 0, angel.size*0.68, angel.size*0.28);
+        pop();
+        push();
+        translate(angel.size*0.3, 0);
+        rotate(0.45 + flap*0.22);
+        ellipse(-angel.size*0.3, 0, angel.size*0.68, angel.size*0.28);
+        pop();
+
+        noFill();
+        stroke(255, 220, 105, 235);
+        strokeWeight(2.5);
+        ellipse(0, -angel.size*0.6, angel.size*0.36, angel.size*0.13);
+
+        noStroke();
+        drawEmoji('frog', 0, angel.size*0.06, angel.size);
+
+        fill(255, 250, 205, 95);
+        circle(-angel.dir*angel.size*0.72, sin(angel.flap)*4, 3);
+        pop();
+    }
+
+    setGlobalAlpha(1);
+}
+
+function drawCrown(x, y, scaleFactor, alpha) {
+    push();
+    translate(x, y);
+    scale(scaleFactor);
+
+    noStroke();
+    fill(255, 220, 75, alpha);
+    beginShape();
+    vertex(-13, 5);
+    vertex(-13, -6);
+    vertex(-7, -1);
+    vertex(0, -11);
+    vertex(7, -1);
+    vertex(13, -6);
+    vertex(13, 5);
+    endShape(CLOSE);
+
+    fill(255, 247, 185, alpha);
+    circle(-13, -6, 4);
+    circle(0, -11, 4);
+    circle(13, -6, 4);
+
+    fill(235, 65, 105, alpha);
+    circle(0, 0, 4.5);
+    pop();
+}
+
 function drawStars() {
     if (spaceAmount <= 0.01) return;
 
     noStroke();
 
-    if (MOBILE_PERF) {
-        fill(255, 255, 255, 255*spaceAmount);
-        for (const star of stars) {
-            circle(star.x, star.y, star.size);
-        }
-        return;
-    }
-
     for (const star of stars) {
-        const twinkle = 0.55 + 0.45*sin(frameCount*0.03*star.speed + star.phase);
-        fill(255, 255, 255, 255*spaceAmount*twinkle);
+        const twinkle = MOBILE_PERF
+            ? 1
+            : 0.55 + 0.45*sin(frameCount*0.03*star.speed + star.phase);
+
+        if (heavenAmount > 0.01) {
+            // Warm halos keep the stars readable against the pale heaven sky.
+            fill(
+                255, 238, 168,
+                78 * heavenAmount * twinkle * spaceAmount
+            );
+            circle(star.x, star.y, star.size*3.2);
+            fill(
+                255, 255, 248,
+                220 * heavenAmount * twinkle * spaceAmount
+            );
+            circle(star.x, star.y, max(1.5, star.size*0.85));
+        }
+
+        fill(
+            255, 255, 255,
+            255 * (1 - heavenAmount) * twinkle * spaceAmount
+        );
         circle(star.x, star.y, star.size);
     }
 }
@@ -2036,14 +2690,34 @@ function drawBirds() {
 }
 
 function drawSkyAndWeather() {
-    const skyColor = lerpColor(color(105, 202, 255), color(6, 8, 22), spaceAmount);
+    const spaceSky = lerpColor(
+        color(105, 202, 255),
+        color(6, 8, 22),
+        spaceAmount
+    );
+    const skyColor = lerpColor(
+        spaceSky,
+        color(184, 226, 255),
+        heavenAmount
+    );
     background(skyColor);
+
+    if (heavenAmount > 0.01) {
+        noStroke();
+        fill(255, 248, 205, 22 * heavenAmount);
+        circle(width*0.5, height*0.05, height*0.9);
+    }
 
     drawStars();
     drawSpaceBackdrop();
+    drawHeavenRainbows();
+    drawHeavenGates();
+    drawHeavenClouds();
+    drawFrogAngels();
 
-    if (spaceAmount < 0.995) {
-        setGlobalAlpha(1 - spaceAmount);
+    const sunAlpha = (1 - spaceAmount) * (1 - heavenAmount);
+    if (sunAlpha > 0.01) {
+        setGlobalAlpha(sunAlpha);
         drawEmoji('sun', 4*width/5, height/5, 80);
         setGlobalAlpha(1);
     }
@@ -2147,10 +2821,12 @@ function drawRedCross(x, y, radius, weight) {
 }
 
 function drawLives() {
-    const spacing = 36;
-    for (let i = 0; i < MAX_LIVES; i++) {
-        const x = width/2 + (i - (MAX_LIVES-1)/2)*spacing;
-        const y = 23;
+    const slots = max(MAX_LIVES, lives);
+    const spacing = slots > 5 ? 32 : 36;
+    const y = 23;
+
+    for (let i = 0; i < slots; i++) {
+        const x = width/2 + (i - (slots-1)/2)*spacing;
 
         drawEmoji('frog', x, y, 24);
 
@@ -2246,7 +2922,7 @@ function drawHud(elapsedTime) {
 
 function drawHoldBar() {
     if (startedHold !== null) {
-        const holdRatio = getHoldDelta() / HOLD_DELTA_CAP;
+        const holdRatio = getHoldDelta() / getHoldCap();
         rectMode(CENTER);
         fill(230, 50, 50);
         stroke(0);
@@ -2313,11 +2989,14 @@ function draw () {
 
     calculateScore();
     const inSpace = updateSpace();
+    const inHeaven = updateHeaven();
     updateAudio();
 
     updatePowerups();
     particleSystem.update();
-    updateEnemies(inSpace);
+    updateEnemies(inSpace, inHeaven);
+    updateDevilSharks(inHeaven);
+    updateHeavenBackdrop(inHeaven);
     updateClouds();
     updateBirds(inSpace);
 
@@ -2334,6 +3013,7 @@ function draw () {
     const snapEase = catchingUp ? camSnap * 3 : 0;
     camY -= camDelta * (baseEase + snapEase);
     updateSpaceBackdrop();
+    updateHeavenGates(inHeaven);
 
     // Platform gaps widen as gravity drops in space
     const platformSpacing = getPlatformSpacing();
@@ -2381,6 +3061,9 @@ function draw () {
     forg.display();
     shark.display();
     alien.display();
+    for (const devilShark of devilSharks) {
+        devilShark.display();
+    }
 
     drawDebugGraphics();
 

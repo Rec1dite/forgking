@@ -289,6 +289,118 @@ def space_track():
     return buf
 
 
+def heaven_track():
+    bpm = 76
+    beat = 60.0 / bpm
+    bar = beat * 4
+    bars = 8
+    duration = bars * bar
+    buf = make_buffer(duration)
+
+    progression = [
+        (48, [60, 64, 67, 71]),  # Cmaj7
+        (43, [59, 62, 67, 71]),  # G
+        (45, [57, 60, 64, 67]),  # Am7
+        (41, [53, 57, 60, 64]),  # Fmaj7
+    ]
+
+    # Slow drone bed. The tonic runs underneath the whole track and a second
+    # layer changes only once at the halfway point, so it swells instead of
+    # restarting on every bar.
+    add_note(
+        buf, 0, duration, 36,
+        wave="sine", amp=0.070,
+        attack=2.2, release=2.8, decay=0.0
+    )
+    add_tone(
+        buf, 0, duration, midi(36) * 1.0015,
+        wave="sine", amp=0.018,
+        attack=3.0, release=3.0
+    )
+    add_note(
+        buf, 0, bar * 4, 43,
+        wave="sine", amp=0.026,
+        attack=2.8, release=2.4, decay=0.0
+    )
+    add_note(
+        buf, bar * 4, bar * 4, 40,
+        wave="sine", amp=0.026,
+        attack=2.8, release=2.4, decay=0.0
+    )
+
+    for bar_index in range(bars):
+        root, chord = progression[bar_index % len(progression)]
+        start = bar_index * bar
+
+        # Warm, slow pads with a shimmering octave above.
+        for note in chord:
+            add_note(
+                buf, start, bar * 0.95, note,
+                wave="sine", amp=0.058,
+                attack=0.55, release=0.85, decay=0.16
+            )
+            add_note(
+                buf, start, bar * 0.92, note + 12,
+                wave="triangle", amp=0.018,
+                attack=0.65, release=0.9, decay=0.14
+            )
+
+        # Harp-like arpeggio, with a quiet echo.
+        pattern = [0, 2, 1, 3, 2, 1, 3, 2]
+        for step, degree in enumerate(pattern):
+            note = chord[degree % len(chord)] + 12
+            if step % 4 == 3:
+                note += 12
+            note_start = start + step * beat / 2
+            add_note(
+                buf, note_start, beat * 0.62, note,
+                wave="sine", amp=0.050,
+                attack=0.01, decay=2.2, release=0.2
+            )
+            echo_at = note_start + beat * 0.33
+            if echo_at < duration:
+                add_note(
+                    buf, echo_at, beat * 0.5, note,
+                    wave="sine", amp=0.014,
+                    attack=0.02, decay=3.2, release=0.2
+                )
+
+        # A gentle bell melody drifting above the arpeggio.
+        melody = [
+            (0.0, chord[2] + 24),
+            (1.5, chord[1] + 24),
+            (2.5, chord[3] + 24),
+        ]
+        for offset, note in melody:
+            add_note(
+                buf, start + beat * offset, beat * 1.1, note,
+                wave="sine", amp=0.034,
+                attack=0.08, decay=1.4, release=0.5,
+                vibrato=1.5, vibrato_rate=4.2
+            )
+
+        # A soft halo of high notes every other bar.
+        if bar_index % 2 == 0:
+            for i, note in enumerate([chord[0] + 36, chord[2] + 36]):
+                add_note(
+                    buf, start + beat * (2.0 + i*0.5), beat * 1.4, note,
+                    wave="sine", amp=0.012,
+                    attack=0.2, decay=1.0, release=0.6
+                )
+
+    # Barely-there airy wash.
+    for i in range(0, len(buf), int(bar * SR)):
+        add_tone(
+            buf, i / SR, bar * 0.92, 0,
+            wave="noise", amp=0.005,
+            attack=0.7, release=0.7, decay=0.08
+        )
+
+    normalize(buf, 0.68)
+    fade_edges(buf, 0.012)
+    return buf
+
+
 # ---------------------------------------------------------------------------
 # Sound effects
 
@@ -432,6 +544,12 @@ def main():
 
     export("earth", earth_track(), "112k")
     export("space", space_track(), "112k")
+
+    # Heaven is generated with the same deterministic noise state, then the
+    # state is restored so the existing sound effects stay byte-stable.
+    noise_state = random.getstate()
+    export("heaven", heaven_track(), "112k")
+    random.setstate(noise_state)
 
     export("jump", make_jump("jump"), "128k")
     export("double-jump", make_jump("double", high=True), "128k")

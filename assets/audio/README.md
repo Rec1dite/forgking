@@ -1,4 +1,4 @@
-Procedurally generated chiptune audio for Forgking.
+Procedurally generated chiptune audio for Forgking, including the Earth, space, and heaven music loops.
 
 Regenerate with:
 
