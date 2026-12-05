@@ -1,6 +1,9 @@
 // #region Config & state
 const SCREEN_H = 600, SCREEN_W = 600;
 const MAX_LIVES = 3;
+const MOBILE_PERF = window.matchMedia(
+    '(max-width: 720px), (max-height: 600px), (pointer: coarse)'
+).matches;
 let sky;
 let highscore = 0;
 let score = 0;
@@ -107,7 +110,7 @@ const MOON_MIN_SCORE = 300;
 const MOON_MAX_SCORE = 500;
 const PLANET_MIN_SCORE = 450;
 const PLANET_FADE_SCORE = 30;
-const PLANET_COUNT = 8;
+const PLANET_COUNT = MOBILE_PERF ? 5 : 8;
 const PLANET_PATTERNS = ['bands', 'spots', 'caps', 'plain'];
 const PLANET_PALETTE = [
     [104, 140, 255],
@@ -153,6 +156,7 @@ const EMOJI_FALLBACKS = {
     frog: '🐸',
     clock: '🕑'
 };
+const EMOJI_SCALE = 1.3;
 const emojiImages = {};
 
 const POWERUP_COMPAT_MATRIX = {
@@ -194,7 +198,8 @@ function createCloud() {
 }
 
 function createStars() {
-    for (let i = 0; i < 110; i++) {
+    const count = MOBILE_PERF ? 50 : 110;
+    for (let i = 0; i < count; i++) {
         stars.push({
             x: random(width),
             y: random(height),
@@ -206,7 +211,11 @@ function createStars() {
 }
 
 function createScenery() {
-    for (let i = 0; i < 6; i++) {
+    const mountainCount = MOBILE_PERF ? 4 : 6;
+    const treeCount = MOBILE_PERF ? 10 : 16;
+    const grassCount = MOBILE_PERF ? 40 : 80;
+
+    for (let i = 0; i < mountainCount; i++) {
         mountains.push({
             x: random(-100, width+100),
             w: random(220, 460),
@@ -214,7 +223,7 @@ function createScenery() {
             shade: random(-18, 18)
         });
     }
-    for (let i = 0; i < 16; i++) {
+    for (let i = 0; i < treeCount; i++) {
         trees.push({
             x: random(0, width),
             h: random(55, 120),
@@ -222,7 +231,7 @@ function createScenery() {
             shade: random(-12, 12)
         });
     }
-    for (let i = 0; i < 80; i++) {
+    for (let i = 0; i < grassCount; i++) {
         grassTufts.push({
             x: random(0, width),
             h: random(5, 15)
@@ -723,9 +732,13 @@ async function loadEmojiImages() {
 
 async function setup () {
     randomSeed(Date.now());
-    pixelDensity(1);
+
+    const minViewport = Math.min(window.innerWidth, window.innerHeight);
+    const targetSize = Math.min(600, Math.max(240, minViewport - 46));
+    const density = MOBILE_PERF ? Math.max(0.5, Math.min(1, targetSize / 600)) : 1;
 
     const canvas = createCanvas(SCREEN_W, SCREEN_H).parent('game-canvas');
+    pixelDensity(density);
     await loadEmojiImages();
     setupPointerControls(canvas.elt);
     setupKonamiTouchControls();
@@ -741,7 +754,8 @@ async function setup () {
     forg.posX = width / 2; // ground level
     forg.posY = 0;
 
-    for (let c = 0; c < 6; c++) {
+    const cloudCount = MOBILE_PERF ? 4 : 6;
+    for (let c = 0; c < cloudCount; c++) {
         clouds.push(createCloud());
     }
 
@@ -1213,7 +1227,7 @@ function applyJetpack() {
 // #region Particle system
 function createParticleSystem() {
     const list = [];
-    const MAX_PARTICLES = 500;
+    const MAX_PARTICLES = MOBILE_PERF ? 250 : 500;
 
     return {
         spawn(options = {}) {
@@ -1603,8 +1617,9 @@ function setGlobalAlpha(value) {
 function drawEmoji(key, x, y, size, fallback = null) {
     const img = emojiImages[key];
     if (img) {
+        const drawSize = size * EMOJI_SCALE;
         imageMode(CENTER);
-        image(img, x, y, size, size);
+        image(img, x, y, drawSize, drawSize);
         return;
     }
 
@@ -1653,6 +1668,17 @@ function drawPlanet(planet) {
     noStroke();
     fill(color[0], color[1], color[2]);
     circle(x, y, radius*2);
+
+    if (MOBILE_PERF) {
+        fill(
+            Math.min(255, color[0]*1.25),
+            Math.min(255, color[1]*1.25),
+            Math.min(255, color[2]*1.25),
+            90
+        );
+        circle(x - radius*0.25, y - radius*0.22, radius*0.75);
+        return;
+    }
 
     const ctx = drawingContext;
     if (!ctx) return;
@@ -1731,6 +1757,15 @@ function drawStars() {
     if (spaceAmount <= 0.01) return;
 
     noStroke();
+
+    if (MOBILE_PERF) {
+        fill(255, 255, 255, 255*spaceAmount);
+        for (const star of stars) {
+            circle(star.x, star.y, star.size);
+        }
+        return;
+    }
+
     for (const star of stars) {
         const twinkle = 0.55 + 0.45*sin(frameCount*0.03*star.speed + star.phase);
         fill(255, 255, 255, 255*spaceAmount*twinkle);

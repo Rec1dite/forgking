@@ -3,7 +3,11 @@
   if (!canvas) return;
 
   const ctx = canvas.getContext('2d');
+  const mobilePerf = window.matchMedia(
+    '(max-width: 720px), (max-height: 600px), (pointer: coarse)'
+  ).matches;
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const staticMode = mobilePerf || reducedMotion;
   const palette = [
     [124, 92, 255],
     [34, 211, 238],
@@ -15,7 +19,6 @@
 
   let width = 0;
   let height = 0;
-  let dpr = 1;
   let blobs = [];
   let lastTime = performance.now();
   let lastPaint = 0;
@@ -37,37 +40,29 @@
   }
 
   function createBlobs() {
-    const count = Math.max(4, Math.min(6, Math.round((width * height) / 300000)));
+    const count = mobilePerf
+      ? 3
+      : Math.max(4, Math.min(6, Math.round((width * height) / 300000)));
     blobs = Array.from({ length: count }, createBlob);
   }
 
   function resize() {
-    dpr = 1;
     width = window.innerWidth;
     height = window.innerHeight;
 
-    canvas.width = Math.floor(width * dpr);
-    canvas.height = Math.floor(height * dpr);
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    canvas.width = Math.floor(width);
+    canvas.height = Math.floor(height);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
 
     createBlobs();
   }
 
-  function draw(now) {
-    requestAnimationFrame(draw);
-
-    if (document.hidden) return;
-    if (now - lastPaint < 33) return;
-
-    const dt = Math.min((now - lastTime) / 1000, 0.05);
-    lastTime = now;
-    lastPaint = now;
-
+  function paint(now, dt) {
     ctx.clearRect(0, 0, width, height);
     ctx.globalCompositeOperation = 'lighter';
 
     for (const blob of blobs) {
-      if (!reducedMotion) {
+      if (dt) {
         blob.x += blob.vx * dt;
         blob.y += blob.vy * dt;
 
@@ -77,7 +72,7 @@
         if (blob.y > height + blob.radius) blob.y = -blob.radius;
       }
 
-      const scale = reducedMotion ? 1 : 0.88 + 0.12 * Math.sin(now * blob.pulse + blob.phase);
+      const scale = staticMode ? 1 : 0.88 + 0.12 * Math.sin(now * blob.pulse + blob.phase);
       const radius = blob.radius * scale;
       const [r, g, b] = blob.color;
       const gradient = ctx.createRadialGradient(blob.x, blob.y, 0, blob.x, blob.y, radius);
@@ -93,7 +88,28 @@
     }
   }
 
+  function animate(now) {
+    requestAnimationFrame(animate);
+
+    if (document.hidden) return;
+    if (now - lastPaint < 33) return;
+
+    const dt = Math.min((now - lastTime) / 1000, 0.05);
+    lastTime = now;
+    lastPaint = now;
+    paint(now, dt);
+  }
+
   resize();
-  window.addEventListener('resize', resize, { passive: true });
-  requestAnimationFrame(draw);
+
+  if (staticMode) {
+    paint(performance.now(), 0);
+    window.addEventListener('resize', () => {
+      resize();
+      paint(performance.now(), 0);
+    }, { passive: true });
+  } else {
+    window.addEventListener('resize', resize, { passive: true });
+    requestAnimationFrame(animate);
+  }
 })();
