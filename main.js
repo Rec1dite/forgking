@@ -1620,11 +1620,10 @@ function setGlobalAlpha(value) {
 function drawEmoji(key, x, y, size, fallback = null) {
     const img = emojiImages[key];
     const drawSize = size * EMOJI_SCALE;
+    const source = img && (img.canvas || img.elt || img);
 
-    if (img) {
-        const source = img.canvas || img.elt;
-
-        if (source && typeof drawingContext !== 'undefined' && drawingContext) {
+    if (source) {
+        if (typeof drawingContext !== 'undefined' && drawingContext) {
             drawingContext.drawImage(
                 source,
                 x - drawSize/2,
@@ -1636,7 +1635,7 @@ function drawEmoji(key, x, y, size, fallback = null) {
         }
 
         imageMode(CENTER);
-        image(img, x, y, drawSize, drawSize);
+        image(source, x, y, drawSize, drawSize);
         return;
     }
 
