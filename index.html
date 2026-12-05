@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#05060e">
+  <meta name="description" content="Forgking - charge a jump, climb the platforms, and survive.">
+  <title>Forgking</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🐸</text></svg>">
+  <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <canvas id="glow-background" aria-hidden="true"></canvas>
+
+  <main class="page">
+    <header class="hero">
+      <h1>Forgking</h1>
+      <p class="tagline">Hold. Charge. Hop. Survive.</p>
+    </header>
+
+    <section class="game-shell" aria-label="Forgking game">
+      <div id="game-canvas" class="game-canvas"></div>
+    </section>
+
+    <details class="help-menu">
+      <summary>How to play</summary>
+      <div class="help-content">
+        <p>Climb as high as you can. Charge a jump, land on platforms, collect power-ups, and stay away from the shark.</p>
+        <ul>
+          <li><kbd>W</kbd> hold to charge, release to jump</li>
+          <li><kbd>A</kbd> / <kbd>D</kbd> face left / right</li>
+          <li><kbd>R</kbd> restart after game over</li>
+          <li>3 lives · reach height 200 for space</li>
+        </ul>
+      </div>
+    </details>
+
+    <p class="footer-note">Lose all three lives and the frog is kil</p>
+  </main>
+
+  <script src="https://cdn.jsdelivr.net/npm/p5@2/lib/p5.min.js"></script>
+  <script src="main.js"></script>
+  <script src="backdrop.js"></script>
+</body>
+</html>

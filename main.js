@@ -462,7 +462,7 @@ function createFrog() {
 function setup () {
     randomSeed(Date.now());
 
-    createCanvas(SCREEN_W, SCREEN_H);
+    createCanvas(SCREEN_W, SCREEN_H).parent('game-canvas');
     camY = -CAM_TARGET;
 
     platforms.push(createPlatform(PLATFORM_SPACING));
