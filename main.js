@@ -19,12 +19,35 @@ let highestPlatform = 3*PLATFORM_SPACING;
 const FROG_GRAVITY = -0.5;
 const SPACE_FROG_GRAVITY = -0.35;
 
+// Platform reach limits
+const PLATFORM_REACH_SAFETY = 0.9;
+const PLATFORM_HORIZONTAL_MIN = 105;
+const PLATFORM_HORIZONTAL_MAX = 115;
+
 function getPlatformSpacing() {
     return lerp(PLATFORM_SPACING, SPACE_PLATFORM_SPACING, spaceAmount);
 }
 
 function getFrogGravity() {
     return lerp(FROG_GRAVITY, SPACE_FROG_GRAVITY, spaceAmount);
+}
+
+function getMaxJumpRise() {
+    const gravity = getFrogGravity();
+    const jumpVelocity = forg.yJumpForce * HOLD_DELTA_CAP * 0.01;
+    let velocity = jumpVelocity;
+    let rise = 0;
+
+    while (velocity + gravity > 0) {
+        velocity += gravity;
+        rise += velocity;
+    }
+
+    return rise;
+}
+
+function getMaxPlatformGap() {
+    return getMaxJumpRise() * PLATFORM_REACH_SAFETY;
 }
 
 let camY = 0;
@@ -42,6 +65,7 @@ const debugGraphics = {};
 const clouds = [];
 const birds = [];
 const stars = [];
+const planets = [];
 const trees = [];
 const mountains = [];
 const grassTufts = [];
@@ -62,6 +86,22 @@ let spaceAmount = 0;
 let wasInSpace = false;
 let nextAlienTime = 0;
 const ALIEN_SPAWN_TIME = 6000;
+const ALIEN_KNOCKBACK_FORCE = 26;
+
+const MOON_MIN_SCORE = 300;
+const MOON_MAX_SCORE = 500;
+const PLANET_COUNT = 8;
+const PLANET_PATTERNS = ['bands', 'spots', 'caps', 'plain'];
+const PLANET_PALETTE = [
+    [104, 140, 255],
+    [170, 120, 255],
+    [255, 110, 160],
+    [ 80, 210, 200],
+    [245, 165,  85],
+    [120, 210, 140],
+    [210, 120,  90],
+    [130, 180, 240]
+];
 
 // Power-ups
 const BARRIER_DROP = 130;
@@ -94,7 +134,9 @@ let jetpackUntil = 0;
 let jumpVisUntil = 0;
 
 let startedHold = null;
+let holdCancelled = false;
 let nextBirdTime = 0;
+let lastPlanetCamY = 0;
 // #endregion
 
 // #region World gen
@@ -146,9 +188,63 @@ function createScenery() {
     }
 }
 
-function createPlatform(y) {
-    let randW = random(100, 400);
-    let randX = random(randW/2, width-randW/2);
+function createPlanet(y = random(-height, height)) {
+    const baseColor = PLANET_PALETTE[floor(random(PLANET_PALETTE.length))];
+    const color = baseColor.map(channel => constrain(channel + random(-28, 28), 0, 255));
+    const radius = random(14, 46);
+
+    return {
+        x: random(radius, width-radius),
+        y,
+        radius,
+        color,
+        pattern: PLANET_PATTERNS[floor(random(PLANET_PATTERNS.length))],
+        rotation: random(TWO_PI),
+        rotationSpeed: random(-0.006, 0.006),
+        drift: random(-0.06, 0.06),
+        parallax: random(0.03, 0.12),
+        hasRing: random() < 0.18,
+        ringAngle: random(-0.6, 0.6),
+        ringScale: random(1.3, 1.8),
+        ringSquash: random(0.2, 0.42)
+    };
+}
+
+function createPlanets() {
+    const bandHeight = height / PLANET_COUNT;
+    for (let i = 0; i < PLANET_COUNT; i++) {
+        const y = (i + random(0.15, 0.85)) * bandHeight;
+        planets.push(createPlanet(y));
+    }
+}
+
+function createPlatform(y, anchorX = null) {
+    const randW = random(100, 400);
+    let randX;
+
+    if (anchorX === null) {
+        randX = random(randW/2, width-randW/2);
+    } else {
+        // Keep the next platform inside a reachable horizontal offset
+        const minX = randW/2;
+        const maxX = width - randW/2;
+        const roomLeft = anchorX - minX;
+        const roomRight = maxX - anchorX;
+
+        let direction;
+        if (roomLeft >= PLATFORM_HORIZONTAL_MIN && roomRight >= PLATFORM_HORIZONTAL_MIN) {
+            direction = random() < 0.5 ? -1 : 1;
+        } else if (roomLeft >= PLATFORM_HORIZONTAL_MIN) {
+            direction = -1;
+        } else if (roomRight >= PLATFORM_HORIZONTAL_MIN) {
+            direction = 1;
+        } else {
+            direction = roomLeft > roomRight ? -1 : 1;
+        }
+
+        const offset = random(PLATFORM_HORIZONTAL_MIN, PLATFORM_HORIZONTAL_MAX);
+        randX = constrain(anchorX + direction * offset, minX, maxX);
+    }
 
     return {
         posX: randX, posY: y,
@@ -210,6 +306,7 @@ function createShark() {
 
             rectMode(CENTER);
             stroke(0, 50, 0);
+            strokeWeight(2);
             fill(50, 110, 200);
             rect(this.posX, height - this.posY - this.h/2, this.w*1.4, this.h, ROUNDING);
             const dir = this.facingLeft ? -1 : 1;
@@ -306,6 +403,7 @@ function createAlien() {
                 abs(this.posX - forg.posX) < halfW &&
                 abs(this.posY - forg.posY) < halfH
             ) {
+                applyAlienKnockback(this);
                 handleEnemyHit(this);
             }
         },
@@ -441,17 +539,115 @@ function createFrog() {
         },
 
         display() {
+            const cx = this.posX;
+            const cy = height - this.posY - this.h/2;
+            const dir = this.facingLeft ? -1 : 1;
+            const rainbowHue = (millis()*0.25) % 360;
+
             rectMode(CENTER);
-            stroke(0, 50, 0);
+            noStroke();
+
+            const drawLeg = (x, y, w, h) => {
+                if (isInvincibleActive()) {
+                    colorMode(HSB, 360, 100, 100);
+                    stroke(140, 100, 30);
+                    fill(rainbowHue, 85, 60);
+                } else {
+                    stroke(0, 50, 0);
+                    fill(45, 190, 75);
+                }
+
+                strokeWeight(2);
+                rect(x, y, w, h, ROUNDING * 1.5);
+
+                if (isInvincibleActive()) colorMode(RGB, 255, 255, 255);
+            };
+
+            // Invincible white glow
+            if (isInvincibleActive()) {
+                const grow = 5 + sin(millis()*0.01)*4;
+                for (let layer = 2; layer >= 0; layer--) {
+                    const size = grow + layer*6;
+                    fill(255, 255, 255, 18);
+                    rect(cx, cy, this.w + size*2, this.h + size*2, ROUNDING + size);
+                }
+            }
+
+            // Jump boost teal/blue-green glow
+            if (isJumpBoostActive()) {
+                const grow = 6 + sin(millis()*0.012)*4;
+                const shift = 0.5 + 0.5*sin(millis()*0.004);
+                const glowR = lerp(30, 80, shift);
+                const glowG = lerp(230, 255, shift);
+                const glowB = lerp(255, 170, shift);
+
+                for (let layer = 1; layer >= 0; layer--) {
+                    const size = grow + layer*6;
+                    fill(glowR, glowG, glowB, 26);
+                    rect(cx, cy, this.w + size*2, this.h + size*2, ROUNDING + size);
+                }
+            }
+
+            // Jump boost back leg
+            if (isJumpBoostActive()) {
+                drawLeg(
+                    cx - dir*this.w*0.05,
+                    cy + this.h*0.33,
+                    this.w*0.6,
+                    this.h*0.5
+                );
+            }
 
             // Body
-            fill(100, 255, 100);
-            rect(this.posX, height - this.posY - this.h/2, this.w, this.h, ROUNDING);
+            if (isInvincibleActive()) {
+                colorMode(HSB, 360, 100, 100);
+                stroke(140, 100, 30);
+                fill(rainbowHue, 85, 180);
+            } else {
+                stroke(0, 50, 0);
+                fill(100, 255, 100);
+            }
+            rect(cx, cy, this.w, this.h, ROUNDING);
+            if (isInvincibleActive()) colorMode(RGB, 255, 255, 255);
+
+            // Jump boost front leg
+            if (isJumpBoostActive()) {
+                drawLeg(
+                    cx - dir*this.w*0.4,
+                    cy + this.h*0.33,
+                    this.w*0.6,
+                    this.h*0.5
+                );
+            }
 
             // Eyes
             fill(255);
-            rect(this.posX + this.w*(this.facingLeft ? -1 : 1)/10, height - this.posY - this.h/2, this.w/5, this.h/5);
-            rect(this.posX + 2*this.w*(this.facingLeft ? -1 : 1)/5, height - this.posY - this.h/2, this.w/5, this.h/5);
+            rect(cx + dir*this.w/10, cy, this.w/5, this.h/5);
+            rect(cx + dir*2*this.w/5, cy, this.w/5, this.h/5);
+
+            // Trajectory goggles
+            if (isJumpVisActive()) {
+                const gx = cx + dir*this.w*0.25;
+
+                stroke(30, 35, 45);
+                strokeWeight(1.5);
+                fill(95, 105, 120);
+                rect(gx, cy, this.w*0.72, this.h*0.32, 3);
+
+                stroke(30, 35, 45);
+                strokeWeight(1);
+                fill(80, 200, 255);
+                rect(gx - this.w*0.15, cy, this.w*0.2, this.h*0.2, 2);
+                rect(gx + this.w*0.15, cy, this.w*0.2, this.h*0.2, 2);
+            }
+
+            // Jetpack booster, drawn in front of frog and flames
+            if (isJetpackActive()) {
+                stroke(35, 35, 40);
+                strokeWeight(2);
+                fill(140, 145, 155);
+                rect(cx, height - this.posY + 5, 20, 10, 2);
+            }
         }
     }
 }
@@ -464,10 +660,12 @@ function setup () {
 
     createCanvas(SCREEN_W, SCREEN_H).parent('game-canvas');
     camY = -CAM_TARGET;
+    lastPlanetCamY = camY;
 
-    platforms.push(createPlatform(PLATFORM_SPACING));
-    platforms.push(createPlatform(2*PLATFORM_SPACING));
-    platforms.push(createPlatform(3*PLATFORM_SPACING));
+    const firstPlatform = createPlatform(PLATFORM_SPACING, width/2);
+    const secondPlatform = createPlatform(2*PLATFORM_SPACING, firstPlatform.posX);
+    const thirdPlatform = createPlatform(3*PLATFORM_SPACING, secondPlatform.posX);
+    platforms.push(firstPlatform, secondPlatform, thirdPlatform);
 
     forg.posX = width / 2; // ground level
     forg.posY = 0;
@@ -477,6 +675,7 @@ function setup () {
     }
 
     createStars();
+    createPlanets();
     createScenery();
 }
 
@@ -509,7 +708,11 @@ function keyPressed(event) {
         window.location.reload();
         return;
     }
-    if (isKey(event, 'w') && startedHold === null && !isJetpackActive()) {
+    if (isKey(event, 's') && startedHold !== null) {
+        startedHold = null;
+        holdCancelled = true;
+    }
+    if (isKey(event, 'w') && startedHold === null && !holdCancelled && !isJetpackActive()) {
         startedHold = millis();
     }
     if (isKey(event, 'a')) {
@@ -526,7 +729,15 @@ function getHoldDelta() {
 }
 
 function keyReleased(event) {
-    if (isKey(event, 'w') && startedHold !== null) {
+    if (!isKey(event, 'w')) return;
+
+    if (holdCancelled) {
+        holdCancelled = false;
+        startedHold = null;
+        return;
+    }
+
+    if (startedHold !== null) {
         const strength = getHoldDelta() / HOLD_DELTA_CAP;
         forg.jump(strength * HOLD_DELTA_CAP * 0.01);
         spawnJumpParticles(strength);
@@ -612,10 +823,24 @@ function canPowerupsCoexist(typeA, typeB) {
     return POWERUP_COMPAT_MATRIX[row][col] === true;
 }
 
-function canActivatePowerup(type) {
-    return getActiveTimedPowerups().every(activeType =>
-        canPowerupsCoexist(type, activeType)
-    );
+function deactivatePowerup(type) {
+    if (type === 'invincible') {
+        invincibleUntil = 0;
+    } else if (type === 'jump') {
+        jumpBoostUntil = 0;
+    } else if (type === 'jetpack') {
+        jetpackUntil = 0;
+    } else if (type === 'trajectory') {
+        jumpVisUntil = 0;
+    }
+}
+
+function removeIncompatiblePowerups(type) {
+    for (const activeType of getActiveTimedPowerups()) {
+        if (!canPowerupsCoexist(type, activeType)) {
+            deactivatePowerup(activeType);
+        }
+    }
 }
 
 function collectPowerup(powerup) {
@@ -624,7 +849,7 @@ function collectPowerup(powerup) {
     if (powerup.type === 'life') {
         lives = min(MAX_LIVES, lives + 1);
         spawnLifePickup();
-        return true;
+        return;
     }
 
     if (powerup.type === 'barrier') {
@@ -633,10 +858,11 @@ function collectPowerup(powerup) {
             posX: width/2, posY: surface - BARRIER_DROP,
             w: width, h: 14, used: false
         });
-        return true;
+        return;
     }
 
-    if (!canActivatePowerup(powerup.type)) return false;
+    // Newest power-up wins over incompatible active power-ups
+    removeIncompatiblePowerups(powerup.type);
 
     const duration = POWERUP_INFO[powerup.type].duration;
 
@@ -650,8 +876,6 @@ function collectPowerup(powerup) {
     } else if (powerup.type === 'trajectory') {
         jumpVisUntil = now + duration;
     }
-
-    return true;
 }
 
 function updatePowerups() {
@@ -663,8 +887,8 @@ function updatePowerups() {
         const dy = abs(powerup.posY - frogCenterY);
 
         if (dx < (powerup.w + forg.w)/2 && dy < (powerup.h + forg.h)/2) {
-            // Leave incompatible pickups until they can activate
-            if (collectPowerup(powerup)) powerups.splice(i, 1);
+            collectPowerup(powerup);
+            powerups.splice(i, 1);
         }
     }
 }
@@ -672,6 +896,24 @@ function updatePowerups() {
 // #endregion
 
 // #region Enemy collisions & jetpack
+function applyAlienKnockback(alien) {
+    const frogCenterY = forg.posY + forg.h/2;
+    const alienCenterY = alien.posY + alien.h/2;
+
+    let dx = forg.posX - alien.posX;
+    let dy = frogCenterY - alienCenterY;
+    let length = Math.hypot(dx, dy);
+
+    if (length < 0.001) {
+        dx = 0;
+        dy = 1;
+        length = 1;
+    }
+
+    forg.velX += (dx / length) * ALIEN_KNOCKBACK_FORCE;
+    forg.velY += (dy / length) * ALIEN_KNOCKBACK_FORCE;
+}
+
 function handleEnemyHit(enemy) {
     enemy.active = false;
 
@@ -888,7 +1130,8 @@ function predictJumpTrajectory(multiplier) {
     let x = forg.posX;
     let y = forg.posY;
     let vx = forg.velX + forg.xJumpForce * (forg.facingLeft ? -1 : 1) * multiplier;
-    let vy = forg.velY + forg.yJumpForce * multiplier;
+    const boost = isJumpBoostActive() ? Math.SQRT2 : 1;
+    let vy = forg.velY + forg.yJumpForce * multiplier * boost;
 
     const points = [{x, y}];
 
@@ -1025,6 +1268,33 @@ function updateBirds(inSpace) {
     }
 }
 
+function updateSpaceBackdrop() {
+    const delta = constrain(camY - lastPlanetCamY, -40, 40);
+    lastPlanetCamY = camY;
+
+    if (spaceAmount <= 0.01) return;
+
+    for (let i = 0; i < planets.length; i++) {
+        const planet = planets[i];
+
+        planet.x += planet.drift;
+        planet.y += delta * planet.parallax;
+        planet.rotation += planet.rotationSpeed;
+
+        if (planet.x < -planet.radius*1.5) {
+            planet.x = width + planet.radius*1.5;
+        } else if (planet.x > width + planet.radius*1.5) {
+            planet.x = -planet.radius*1.5;
+        }
+
+        if (planet.y > height + planet.radius*2) {
+            planets[i] = createPlanet(-planet.radius*2 - random(0, height*0.5));
+        } else if (planet.y < -planet.radius*4) {
+            planets[i] = createPlanet(height + planet.radius*2 + random(0, height*0.5));
+        }
+    }
+}
+
 function updateSpace() {
     const inSpace = score >= SPACE_HEIGHT;
     const target = inSpace ? 1 : 0;
@@ -1067,6 +1337,110 @@ function setGlobalAlpha(value) {
     if (typeof drawingContext !== 'undefined' && drawingContext) {
         drawingContext.globalAlpha = value;
     }
+}
+
+function drawSpaceBackdrop() {
+    if (spaceAmount <= 0.02) return;
+
+    setGlobalAlpha(spaceAmount);
+    for (const planet of planets) drawPlanet(planet);
+    drawMoon();
+    setGlobalAlpha(1);
+}
+
+function drawPlanet(planet) {
+    const { x, y, radius, color } = planet;
+
+    if (planet.hasRing) {
+        push();
+        translate(x, y);
+        rotate(planet.ringAngle);
+        noFill();
+        stroke(210, 225, 255, 170);
+        strokeWeight(Math.max(1, radius*0.06));
+        ellipse(
+            0, 0,
+            radius*2*planet.ringScale,
+            radius*2*planet.ringScale*planet.ringSquash
+        );
+        pop();
+    }
+
+    noStroke();
+    fill(color[0], color[1], color[2]);
+    circle(x, y, radius*2);
+
+    const ctx = drawingContext;
+    if (!ctx) return;
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(x, y, radius, 0, TWO_PI);
+    ctx.clip();
+    ctx.translate(x, y);
+    ctx.rotate(planet.rotation);
+
+    const dark = `rgba(${floor(color[0]*0.62)}, ${floor(color[1]*0.62)}, ${floor(color[2]*0.62)}, 0.55)`;
+    const light = `rgba(${floor(Math.min(255, color[0]*1.28))}, ${floor(Math.min(255, color[1]*1.28))}, ${floor(Math.min(255, color[2]*1.28))}, 0.35)`;
+
+    if (planet.pattern === 'bands') {
+        for (let i = -2; i <= 2; i++) {
+            ctx.fillStyle = i % 2 === 0 ? dark : light;
+            ctx.fillRect(-radius, i*radius*0.36, radius*2, radius*0.22);
+        }
+    } else if (planet.pattern === 'spots') {
+        ctx.fillStyle = dark;
+        ctx.beginPath();
+        ctx.arc(-radius*0.3, -radius*0.2, radius*0.24, 0, TWO_PI);
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(radius*0.28, radius*0.22, radius*0.18, 0, TWO_PI);
+        ctx.fill();
+
+        ctx.fillStyle = light;
+        ctx.beginPath();
+        ctx.arc(radius*0.15, -radius*0.35, radius*0.14, 0, TWO_PI);
+        ctx.fill();
+    } else if (planet.pattern === 'caps') {
+        ctx.fillStyle = light;
+        ctx.beginPath();
+        ctx.arc(0, -radius*0.72, radius*0.65, 0, TWO_PI);
+        ctx.fill();
+
+        ctx.fillStyle = dark;
+        ctx.beginPath();
+        ctx.arc(0, radius*0.7, radius*0.55, 0, TWO_PI);
+        ctx.fill();
+    }
+
+    ctx.restore();
+}
+
+function drawMoon() {
+    if (score < MOON_MIN_SCORE || score > MOON_MAX_SCORE) return;
+
+    const fadeIn = constrain((score - MOON_MIN_SCORE)/20, 0, 1);
+    const fadeOut = constrain((MOON_MAX_SCORE - score)/20, 0, 1);
+    const alpha = 255 * Math.min(fadeIn, fadeOut);
+    if (alpha <= 0) return;
+
+    const progress = constrain(
+        (score - MOON_MIN_SCORE) / (MOON_MAX_SCORE - MOON_MIN_SCORE),
+        0, 1
+    );
+    const x = width*0.22;
+    const y = lerp(60, height + 80, progress);
+    const radius = 48;
+
+    noStroke();
+    fill(220, 230, 255, alpha*0.15);
+    circle(x, y, radius*2.5);
+    fill(232, 236, 246, alpha);
+    circle(x, y, radius*2);
+    fill(200, 208, 224, alpha*0.7);
+    circle(x - radius*0.3, y - radius*0.25, radius*0.42);
+    circle(x + radius*0.28, y + radius*0.12, radius*0.3);
+    circle(x - radius*0.05, y + radius*0.42, radius*0.22);
 }
 
 function drawStars() {
@@ -1119,6 +1493,7 @@ function drawSkyAndWeather() {
     background(skyColor);
 
     drawStars();
+    drawSpaceBackdrop();
 
     if (spaceAmount < 0.995) {
         setGlobalAlpha(1 - spaceAmount);
@@ -1220,6 +1595,14 @@ function drawPowerups() {
     }
 }
 
+function drawRedCross(x, y, radius, weight) {
+    stroke(255, 55, 55);
+    strokeWeight(weight);
+    line(x - radius, y - radius, x + radius, y + radius);
+    line(x + radius, y - radius, x - radius, y + radius);
+    noStroke();
+}
+
 function drawLives() {
     textAlign(CENTER, CENTER);
     textSize(24);
@@ -1234,11 +1617,7 @@ function drawLives() {
         text("🐸", x, y);
 
         if (i >= lives) {
-            stroke(255, 55, 55);
-            strokeWeight(3);
-            line(x - 10, y - 10, x + 10, y + 10);
-            line(x + 10, y - 10, x - 10, y + 10);
-            noStroke();
+            drawRedCross(x, y, 10, 3);
         }
     }
 }
@@ -1310,12 +1689,20 @@ function drawDeathScreen() {
     fill(0, 0, 0, 80);
     rect(0, 0, width, height);
 
+    const titleY = height/2 - 28;
+    const frogY = height/2 + 28;
+
     textSize(50);
     textAlign(CENTER, CENTER);
     fill(100, 50, 50);
-    text("FORG IS KIL\n🐸", width/2+2, height/2+2);
+    text("FORG IS KIL", width/2+2, titleY+2);
+    text("🐸", width/2+2, frogY+2);
     fill(255, 50, 50);
-    text("FORG IS KIL\n🐸", width/2, height/2);
+    text("FORG IS KIL", width/2, titleY);
+    fill(255);
+    text("🐸", width/2, frogY);
+    drawRedCross(width/2, frogY, 18, 4);
+
     textSize(14);
     fill(255);
     text("Press R to restart", width/2, height/2 + 80);
@@ -1358,13 +1745,23 @@ function draw () {
     // Camera
     const camDelta = camY - forg.posY + CAM_TARGET;
     camY -= camDelta * CAM_EASE * (camDelta > 0 ? 3 : 1);
+    updateSpaceBackdrop();
 
     // Platform gaps widen as gravity drops in space
     const platformSpacing = getPlatformSpacing();
     if (forg.posY > highestPlatform - 2*platformSpacing) {
-        highestPlatform += platformSpacing;
-        const platform = createPlatform(highestPlatform + random(platformSpacing/3));
+        const maxGap = getMaxPlatformGap();
+        const gap = Math.min(
+            platformSpacing + random(0, platformSpacing/3),
+            maxGap
+        );
+
+        const previousPlatform = platforms[platforms.length-1];
+        const nextY = highestPlatform + gap;
+        const platform = createPlatform(nextY, previousPlatform.posX);
+
         platforms.push(platform);
+        highestPlatform = nextY;
         maybeAddPowerup(platform);
     }
 
